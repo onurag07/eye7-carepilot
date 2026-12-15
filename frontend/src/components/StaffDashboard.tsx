@@ -1,0 +1,447 @@
+"use client";
+
+import React, { useState } from "react";
+import {
+  AlertTriangle,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Download,
+  FileCheck2,
+  History,
+  UserCheck,
+} from "lucide-react";
+import {
+  ClaimItem,
+  DashboardSummary,
+  getFullApiUrl,
+  resolveEscalation,
+} from "@/lib/api";
+import ClaimReviewModal from "./ClaimReviewModal";
+import PatientTimeline from "./PatientTimeline";
+
+export type DashboardTab = "appointments" | "claims" | "lifecycle" | "escalations";
+
+interface StaffDashboardProps {
+  data: DashboardSummary | null;
+  activeTab: DashboardTab;
+  onTabChange: (tab: DashboardTab) => void;
+  selectedPatientId: number | null;
+  onSelectPatient: (id: number) => void;
+  onRefresh: () => void;
+  pulseSync: boolean;
+}
+
+export default function StaffDashboard({
+  data,
+  activeTab,
+  onTabChange,
+  selectedPatientId,
+  onSelectPatient,
+  onRefresh,
+  pulseSync,
+}: StaffDashboardProps) {
+  const [branchFilter, setBranchFilter] = useState<string>("ALL");
+  const [reviewClaim, setReviewClaim] = useState<ClaimItem | null>(null);
+  const [resolvingId, setResolvingId] = useState<number | null>(null);
+
+  if (!data) {
+    return (
+      <section className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+        Connecting to Eye7 CarePilot Command Center...
+      </section>
+    );
+  }
+
+  const filteredAppointments =
+    branchFilter === "ALL"
+      ? data.appointments
+      : data.appointments.filter((a) => a.branch_code === branchFilter);
+
+  const selectedPatient =
+    data.patients.find((p) => p.id === selectedPatientId) || data.patients[0];
+
+  const handleAcknowledgeEscalation = async (escId: number) => {
+    setResolvingId(escId);
+    try {
+      await resolveEscalation(escId, "Dr. Rahil Chaudhary (On-Call MD)", "ACKNOWLEDGED");
+      onRefresh();
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const openAlertsCount = data.escalations.filter((e) => e.status === "OPEN").length;
+
+  return (
+    <section
+      className={`flex flex-col bg-white rounded-xl border shadow-sm overflow-hidden h-[calc(100vh-132px)] min-h-[580px] transition-all ${
+        pulseSync ? "border-teal-500 ring-2 ring-teal-400/30" : "border-slate-200"
+      }`}
+    >
+      {/* 4-Tab Navigation Header */}
+      <div className="bg-slate-50 border-b border-slate-200 px-3 pt-2.5 flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => onTabChange("appointments")}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "appointments"
+                ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            Branch Appointments ({data.appointments.length})
+          </button>
+
+          <button
+            onClick={() => onTabChange("claims")}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "claims"
+                ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            TPA & Reimbursement ({data.claims.length})
+          </button>
+
+          <button
+            onClick={() => onTabChange("lifecycle")}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "lifecycle"
+                ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            7-Stage Lifecycle
+          </button>
+
+          <button
+            onClick={() => onTabChange("escalations")}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "escalations"
+                ? "border-rose-600 text-rose-700 bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+            Clinical Escalations
+            {openAlertsCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px]">
+                {openAlertsCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <span className="text-[10px] font-medium text-slate-400 pb-2 pr-1 shrink-0">
+          Auto-Sync Active
+        </span>
+      </div>
+
+      {/* Tab Body */}
+      <div className="flex-1 overflow-y-auto p-4">
+        {/* TAB 1: BRANCH APPOINTMENTS */}
+        {activeTab === "appointments" && (
+          <div className="space-y-3">
+            {/* 6-Centre Filter Chips */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                onClick={() => setBranchFilter("ALL")}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                  branchFilter === "ALL"
+                    ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                }`}
+              >
+                All 6 Centres
+              </button>
+              {data.branches.map((b) => (
+                <button
+                  key={b.code}
+                  onClick={() => setBranchFilter(b.code)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                    branchFilter === b.code
+                      ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {b.code.replace("_", " ")}
+                </button>
+              ))}
+            </div>
+
+            {/* Branch Schedule Strip */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {data.branches
+                .filter((b) => branchFilter === "ALL" || b.code === branchFilter)
+                .map((b) => (
+                  <div
+                    key={b.code}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800 flex items-center gap-1">
+                        <Building2 className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                        {b.name}
+                      </span>
+                      {b.closed_days.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold shrink-0">
+                          Closed: {b.closed_days.join(", ")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-slate-500 mt-0.5">{b.timings}</div>
+                  </div>
+                ))}
+            </div>
+
+            {/* Appointments List */}
+            <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {filteredAppointments.map((a) => (
+                <div key={a.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-900">{a.patient_name}</span>
+                      <span className="text-[10px] font-mono text-slate-500">{a.patient_code}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[#0F4C5C] text-[10px] font-semibold">
+                        {a.branch_code.replace("_", " ")}
+                      </span>
+                    </div>
+                    <div className="text-slate-600 mt-0.5">
+                      {a.procedure} • <span className="font-medium">{a.doctor_name}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Pre-Op: {a.pre_op_instructions}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-semibold text-slate-800">
+                      {a.scheduled_day}, {a.scheduled_slot}
+                    </div>
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                      {a.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: TPA & REIMBURSEMENT DESK */}
+        {activeTab === "claims" && (
+          <div className="space-y-3">
+            {data.claims.map((c) => {
+              const missingDocs = c.documents.filter((d) => d.status === "MISSING");
+              return (
+                <div
+                  key={c.id}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-teal-300 transition space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-900 text-sm">
+                          {c.patient_name}
+                        </span>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          {c.claim_ref}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            c.status === "APPROVED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : c.status === "AWAITING_TPA_APPROVAL"
+                              ? "bg-amber-100 text-amber-800"
+                              : c.status === "SELF_PAY_CONVERTED"
+                              ? "bg-sky-100 text-sky-800"
+                              : "bg-rose-100 text-rose-800"
+                          }`}
+                        >
+                          {c.status}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 mt-0.5">
+                        {c.procedure_type} ({c.lens_tier}) • {c.insurer_name} ({c.policy_number_masked})
+                      </div>
+                    </div>
+
+                    {/* IRDAI SLA Badge */}
+                    <div
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+                        c.sla.alert
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      <Clock className="w-3 h-3" />
+                      {c.sla.label}
+                    </div>
+                  </div>
+
+                  {/* Readiness Bar & Financials */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <div className="flex justify-between text-[11px] mb-1">
+                        <span className="text-slate-600 font-medium">Document Readiness</span>
+                        <span className="font-bold text-slate-800">{c.readiness_score_pct}%</span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            c.readiness_score_pct === 100 ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
+                          style={{ width: `${c.readiness_score_pct}%` }}
+                        />
+                      </div>
+                    </div>
+                    <div className="text-xs text-slate-700 sm:text-right">
+                      Insurer: <span className="font-semibold text-emerald-700">₹{c.estimated_insurer_share_inr.toLocaleString("en-IN")}</span>
+                      {" • "}
+                      Patient OOP: <span className="font-semibold text-slate-900">₹{c.estimated_patient_oop_inr.toLocaleString("en-IN")}</span>
+                    </div>
+                  </div>
+
+                  {missingDocs.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {missingDocs.map((md) => (
+                        <span
+                          key={md.id}
+                          className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold"
+                        >
+                          Missing: {md.doc_type}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <a
+                      href={getFullApiUrl(c.dossier_url)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Dossier PDF
+                    </a>
+                    <button
+                      onClick={() => setReviewClaim(c)}
+                      className="px-3 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Review & Approve (HITL)
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* TAB 3: PATIENT LIFECYCLE HISTORY */}
+        {activeTab === "lifecycle" && selectedPatient && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-semibold text-slate-600">Select Patient:</span>
+              {data.patients.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => onSelectPatient(p.id)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                    selectedPatient.id === p.id
+                      ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+            <PatientTimeline patient={selectedPatient} />
+          </div>
+        )}
+
+        {/* TAB 4: CLINICAL ESCALATIONS */}
+        {activeTab === "escalations" && (
+          <div className="space-y-3">
+            {data.escalations.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-slate-300 rounded-xl text-xs text-slate-500">
+                No active clinical red-flag escalations. Trigger Scenario 4 in the Top Pitch Bar to test the safety guard live.
+              </div>
+            ) : (
+              data.escalations.map((esc) => (
+                <div
+                  key={esc.id}
+                  className={`p-4 rounded-xl border-2 space-y-2 ${
+                    esc.status === "OPEN"
+                      ? "bg-rose-50/80 border-rose-500"
+                      : "bg-slate-50 border-slate-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle
+                        className={`w-4 h-4 ${
+                          esc.status === "OPEN" ? "text-rose-600" : "text-slate-500"
+                        }`}
+                      />
+                      <span className="font-bold text-sm text-slate-900">
+                        {esc.patient_name} ({esc.patient_code})
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                        {esc.severity}
+                      </span>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        esc.status === "OPEN"
+                          ? "bg-rose-200 text-rose-900"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
+                      {esc.status}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-800">
+                    <span className="font-semibold">Detected Red-Flags:</span> {esc.symptoms}
+                  </div>
+                  <div className="text-xs text-slate-600">{esc.triage_summary}</div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Assigned: {esc.assigned_doctor || "Unassigned"}
+                    </span>
+                    {esc.status === "OPEN" ? (
+                      <button
+                        disabled={resolvingId === esc.id}
+                        onClick={() => handleAcknowledgeEscalation(esc.id)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        Acknowledge & Assign On-Call Doctor
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        On-Call MD Assigned
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+
+      <ClaimReviewModal
+        claim={reviewClaim}
+        onClose={() => setReviewClaim(null)}
+        onActionComplete={onRefresh}
+      />
+    </section>
+  );
+}

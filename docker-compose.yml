@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: eye7-carepilot-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: eye7
+      POSTGRES_PASSWORD: eye7_dev_password
+      POSTGRES_DB: eye7_carepilot
+    ports:
+      - "5432:5432"
+    volumes:
+      - eye7_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eye7 -d eye7_carepilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  eye7_pgdata:
