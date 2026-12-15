@@ -76,6 +76,7 @@ async def receive_whatsapp_webhook(
             channel="whatsapp_cloud",
             text=msg.text,
             attachment_label=msg.attachment_name,
+            delivery_status="RECEIVED",
         )
 
         result = run_carepilot_turn(
@@ -96,6 +97,7 @@ async def receive_whatsapp_webhook(
         dossier_url = result.get("dossier_url")
         red_flag = bool(result.get("red_flag_detected"))
 
+        dispatched = await send_whatsapp_cloud_message(msg.sender_phone, reply_text, quick_replies=quick_replies)
         persist_chat_message(
             db,
             tenant_id=tenant.id,
@@ -107,9 +109,10 @@ async def receive_whatsapp_webhook(
             quick_replies=quick_replies,
             dossier_url=dossier_url,
             red_flag=red_flag,
+            route=result.get("route"),
+            delivery_status="SENT" if dispatched else "DELIVERED",
+            metadata_json={"dispatched_via_meta": dispatched},
         )
-
-        dispatched = await send_whatsapp_cloud_message(msg.sender_phone, reply_text, quick_replies=quick_replies)
         processed.append(
             {
                 "tenant_slug": tenant.slug,

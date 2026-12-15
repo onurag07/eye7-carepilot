@@ -19,6 +19,7 @@ from app.db.models import (
     AIUsageLog,
     Appointment,
     Branch,
+    ChatMessage,
     Claim,
     ClaimDoc,
     Doctor,
@@ -29,6 +30,7 @@ from app.db.models import (
     SuperAdminAuditLog,
     Tenant,
     WebhookDelivery,
+    WhatsAppTemplate,
 )
 from app.rules.insurance_rules import (
     MANDATORY_OPHTHALMOLOGY_DOCS,
@@ -102,9 +104,117 @@ def seed_staff_users(db: Session, eye7_tenant_id: int, vision_tenant_id: int) ->
             branch_code="SECTOR_18",
             password_hash=default_pw,
         ),
+        StaffUser(
+            tenant_id=vision_tenant_id,
+            email="admin@visionplus.in",
+            full_name="Dr. Siddharth Verma",
+            role="ADMIN",
+            branch_code="ALL",
+            password_hash=default_pw,
+        ),
     ]
     for s in staff_rows:
         db.add(s)
+    db.commit()
+
+
+DEFAULT_WHATSAPP_TEMPLATES = [
+    {
+        "name": "dpdp_consent_request",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "DPDP_CONSENT_GATE",
+        "body_text": "Namaste {{1}}, under the DPDP Act 2023, {{2}} requests your consent to securely scan your uploaded prescription/policy for eligibility & TPA processing.",
+        "variables_json": ["patient_name", "clinic_name"],
+        "buttons_json": ["I Consent (DPDP Act)", "Ask Without Uploading"],
+    },
+    {
+        "name": "appointment_confirmed",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "APPOINTMENT_BOOKED",
+        "body_text": "Appointment Confirmed at {{1}}! Patient: {{2}} | Procedure: {{3}} | Centre: {{4}} | Doctor: {{5}} | Slot: {{6}}. Pre-Op: {{7}}",
+        "variables_json": ["clinic_name", "patient_name", "procedure", "branch_name", "doctor_name", "slot", "pre_op_instructions"],
+        "buttons_json": ["Yes, I have Health Policy", "No Policy (Show 0% EMI)", "View My 7-Stage Status"],
+    },
+    {
+        "name": "missing_docs_reminder",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "DOCS_MISSING_ALERT",
+        "body_text": "Action Needed for Claim {{1}} ({{2}}): Readiness is {{3}}%. Missing document(s): {{4}}. Please upload on WhatsApp to prevent TPA rejection.",
+        "variables_json": ["claim_ref", "procedure", "readiness_pct", "missing_docs"],
+        "buttons_json": ["Upload Document Now", "Download Claim Dossier PDF"],
+    },
+    {
+        "name": "claim_forwarded_insurer",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "CLAIM_FORWARDED_TO_INSURER",
+        "body_text": "Real-Time Claim Update ({{1}}): {{2}} TPA Coordinator verified & forwarded auto-filled claim packet to {{3}} (ROHINI: {{4}}). Est. Insurer Share: INR {{5}}.",
+        "variables_json": ["claim_ref", "clinic_name", "portal_name", "rohini_id", "insurer_share"],
+        "buttons_json": ["Download Claim Dossier PDF", "View My 7-Stage Status"],
+    },
+    {
+        "name": "preauth_approved",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "CLAIM_PRE_AUTH_APPROVED",
+        "body_text": "Good news {{1}}! Pre-Authorization for Claim {{2}} is APPROVED by {{3}}. Approved Share: INR {{4}} | Est. Copay/OOP: INR {{5}}.",
+        "variables_json": ["patient_name", "claim_ref", "portal_name", "insurer_share", "patient_oop"],
+        "buttons_json": ["Download Claim Dossier PDF", "View My 7-Stage Status"],
+    },
+    {
+        "name": "claim_settled",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "CLAIM_SETTLED",
+        "body_text": "Claim Settled! Claim {{1}} for {{2}} has been SETTLED by {{3}} (INR {{4}}). Lifecycle Stage 7/7: Reimbursement Settled.",
+        "variables_json": ["claim_ref", "procedure", "portal_name", "settled_amount"],
+        "buttons_json": ["Download Claim Dossier PDF"],
+    },
+    {
+        "name": "postop_checkin",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "POST_OP_FOLLOWUP",
+        "body_text": "Post-Op Day {{1}} Check-In ({{2}}): How is your vision comfort today? Tap an option so our care team can assist immediately.",
+        "variables_json": ["postop_day", "patient_name"],
+        "buttons_json": ["All Good / Comfortable", "Mild Irritation", "Severe Pain / Sudden Blur"],
+    },
+    {
+        "name": "clinical_escalation_alert",
+        "category": "UTILITY",
+        "language": "en",
+        "trigger_event": "CLINICAL_ESCALATION",
+        "body_text": "URGENT Clinical Alert: {{1}}, your symptoms have been assigned to {{2}}. Do NOT rub your eye. Call Emergency Helpline {{3}} immediately.",
+        "variables_json": ["patient_name", "assigned_doctor", "helpline"],
+        "buttons_json": ["Call Emergency Helpline", "Nearest Emergency Centre"],
+    },
+]
+
+
+def seed_whatsapp_templates_for_tenant(db: Session, tenant: Tenant) -> None:
+    """Idempotently seed the 8 ordered Meta WhatsApp templates for a tenant."""
+    if db.query(WhatsAppTemplate).filter(WhatsAppTemplate.tenant_id == tenant.id).count() > 0:
+        return
+    prefix = "eye7" if tenant.slug == "eye7" else tenant.slug.replace("-", "_")[:12]
+    for idx, tpl in enumerate(DEFAULT_WHATSAPP_TEMPLATES, start=1):
+        db.add(
+            WhatsAppTemplate(
+                tenant_id=tenant.id,
+                name=f"{prefix}_{tpl['name']}",
+                category=tpl["category"],
+                language=tpl["language"],
+                trigger_event=tpl["trigger_event"],
+                body_text=tpl["body_text"],
+                variables_json=tpl["variables_json"],
+                buttons_json=tpl["buttons_json"],
+                sequence_order=idx,
+                is_active=True,
+                meta_status="APPROVED",
+            )
+        )
     db.commit()
 
 
@@ -689,3 +799,119 @@ def seed_database(db: Session) -> None:
 
     db.commit()
     seed_staff_users(db, eye7_tenant.id, vision_tenant.id)
+    seed_whatsapp_templates_for_tenant(db, eye7_tenant)
+    seed_whatsapp_templates_for_tenant(db, vision_tenant)
+
+    # Seed rich multi-turn WhatsApp chat history with templates & delivery metadata
+    seeded_chats = [
+        # Aarav Mehta (-8.5D LASIK + Star Health)
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=aarav.id,
+            thread_id=f"sim_eye7_{aarav.id}",
+            sender="patient",
+            channel="whatsapp_cloud",
+            text="Hi, I have -8.5D high myopia and Star Health policy active for 3 years. Can I get cashless WaveLight Plus InnovEyes LASIK?",
+            delivery_status="READ",
+            wa_message_id="wamid.seed.aarav.1",
+            route="insurance_claim",
+            metadata_json={"eye_power_dioptres": 8.5, "insurer": "Star Health & Allied Insurance"},
+        ),
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=aarav.id,
+            thread_id=f"sim_eye7_{aarav.id}",
+            sender="bot",
+            channel="whatsapp_cloud",
+            text="Namaste Aarav Mehta! Under the DPDP Act 2023, Eye7 Eye Hospitals has verified your consent. Your -8.50D power qualifies under IRDAI >= ±7.5D medical-necessity rules (Est. Insurer Share: INR 1,06,250 | Patient OOP: INR 18,750). Claim CLM-EYE7-2026-101 is queued for Eye7 TPA HITL verification.",
+            quick_replies=["Download Claim Dossier PDF", "View My 7-Stage Status"],
+            dossier_url=f"/api/claims/{aarav_claim.id}/dossier.pdf",
+            template_name="eye7_dpdp_consent_request",
+            template_params_json=["Aarav Mehta", "Eye7 Eye Hospitals"],
+            delivery_status="DELIVERED",
+            wa_message_id="wamid.seed.aarav.2",
+            route="insurance_claim",
+            metadata_json={"claim_ref": "CLM-EYE7-2026-101", "eligible": True, "readiness_pct": 57},
+        ),
+        # Priya Sharma (Sunday LASIK Indirapuram)
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=priya.id,
+            thread_id=f"sim_eye7_{priya.id}",
+            sender="patient",
+            channel="whatsapp_cloud",
+            text="Namaste! Mujhe Sunday ko LASIK Pentacam evaluation book karni hai. Preet Vihar ya Indirapuram kaunsa open hoga?",
+            delivery_status="READ",
+            wa_message_id="wamid.seed.priya.1",
+            route="triage_booking",
+            metadata_json={"preferred_day": "Sunday", "compared_branches": ["PREET_VIHAR", "INDIRAPURAM"]},
+        ),
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=priya.id,
+            thread_id=f"sim_eye7_{priya.id}",
+            sender="bot",
+            channel="whatsapp_cloud",
+            text="Aapka Pentacam & Specs Removal Workup slot confirm ho gaya hai! (Preet Vihar Sunday ko band rehta hai, isliye Indirapuram open hai.)\n• Centre: Eye7 Indirapuram\n• Doctor: Dr. Neha Midha\n• Slot: Sunday, 10:00 AM (Sun)",
+            quick_replies=["Yes, I have Health Policy", "No Policy (Show 0% EMI)"],
+            template_name="eye7_appointment_confirmed",
+            template_params_json=["Eye7 Eye Hospitals", "Priya Sharma", "Pentacam Pre-Op", "Indirapuram", "Dr. Neha Midha", "Sunday 10:00 AM", "Stop contact lenses 5-7 days prior"],
+            delivery_status="DELIVERED",
+            wa_message_id="wamid.seed.priya.2",
+            route="triage_booking",
+            metadata_json={"branch_code": "INDIRAPURAM", "slot": "Sunday 10:00 AM (Sun)"},
+        ),
+        # Ramesh Verma (Missing IOL Sticker)
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=ramesh.id,
+            thread_id=f"sim_eye7_{ramesh.id}",
+            sender="bot",
+            channel="whatsapp_cloud",
+            text="Action Needed for Claim CLM-EYE7-2026-103 (CATARACT): Readiness is 86%. Missing document: IOL Lens Sticker & Invoice. Please upload on WhatsApp to prevent TPA rejection.",
+            quick_replies=["Download Claim Dossier PDF", "View My 7-Stage Status"],
+            dossier_url=f"/api/claims/{ramesh_claim.id}/dossier.pdf",
+            template_name="eye7_missing_docs_reminder",
+            template_params_json=["CLM-EYE7-2026-103", "CATARACT", "86", "IOL Lens Sticker & Invoice"],
+            delivery_status="DELIVERED",
+            wa_message_id="wamid.seed.ramesh.1",
+            route="insurance_claim",
+            metadata_json={"claim_ref": "CLM-EYE7-2026-103", "missing_docs": ["IOL Lens Sticker & Invoice"]},
+        ),
+        # Sunita Kapoor (Post-Op Day 2 Check-in)
+        ChatMessage(
+            tenant_id=eye7_tenant.id,
+            patient_id=sunita.id,
+            thread_id=f"sim_eye7_{sunita.id}",
+            sender="bot",
+            channel="whatsapp_cloud",
+            text="Post-Op Day 2 Check-In (Sunita Kapoor): How is your vision comfort today after Left Eye Cataract surgery at Daryaganj? Tap an option below.",
+            quick_replies=["All Good / Comfortable", "Mild Irritation", "Severe Pain / Sudden Blur"],
+            template_name="eye7_postop_checkin",
+            template_params_json=["2", "Sunita Kapoor"],
+            delivery_status="DELIVERED",
+            wa_message_id="wamid.seed.sunita.1",
+            route="patient_status",
+            metadata_json={"postop_day": 2, "branch": "DARYAGANJ"},
+        ),
+        # Karan Malhotra (VisionPlus Noida)
+        ChatMessage(
+            tenant_id=vision_tenant.id,
+            patient_id=vp_patient.id,
+            thread_id=f"sim_vision-plus-noida_{vp_patient.id}",
+            sender="bot",
+            channel="whatsapp_cloud",
+            text="Welcome Karan Malhotra! Your Contoura LASIK Evaluation is booked at VisionPlus Sector 18 Noida with Dr. Siddharth Verma (Saturday 10:00 AM). Claim CLM-VP-2026-201 is awaiting TPA review.",
+            quick_replies=["Download Claim Dossier PDF", "View My 7-Stage Status"],
+            dossier_url=f"/api/claims/{vp_claim.id}/dossier.pdf",
+            template_name="vision_plus__appointment_confirmed",
+            template_params_json=["VisionPlus Eye Institute — Noida", "Karan Malhotra", "Contoura LASIK", "Sector 18 Noida", "Dr. Siddharth Verma", "Saturday 10:00 AM", "Remove lenses 7 days prior"],
+            delivery_status="DELIVERED",
+            wa_message_id="wamid.seed.karan.1",
+            route="triage_booking",
+            metadata_json={"claim_ref": "CLM-VP-2026-201", "branch": "SECTOR_18"},
+        ),
+    ]
+    for cm in seeded_chats:
+        db.add(cm)
+    db.commit()

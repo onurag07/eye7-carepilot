@@ -19,6 +19,7 @@ from app.db.models import (
     AIUsageLog,
     Appointment,
     Branch,
+    ChatMessage,
     Claim,
     Doctor,
     Escalation,
@@ -27,7 +28,9 @@ from app.db.models import (
     SuperAdminAuditLog,
     Tenant,
     WebhookDelivery,
+    WhatsAppTemplate,
 )
+from app.db.seed import seed_whatsapp_templates_for_tenant
 from app.services.auth import hash_password
 from app.services.webhook_dispatcher import retry_webhook_delivery
 
@@ -243,17 +246,29 @@ def create_tenant(
                 )
             )
 
-    # Create default clinic staff login for the newly onboarded tenant
-    db.add(
-        StaffUser(
-            tenant_id=tenant.id,
-            email=f"tpa@{slug}.in",
-            full_name=f"{req.name.strip()} TPA Lead",
-            role="TPA_COORDINATOR",
-            branch_code=branches_input[0].code.upper().strip().replace(" ", "_"),
-            password_hash=hash_password("Eye7@2026"),
-        )
+    # Create default clinic TPA + Hospital ADMIN logins and starter WhatsApp templates
+    default_branch_code = branches_input[0].code.upper().strip().replace(" ", "_")
+    db.add_all(
+        [
+            StaffUser(
+                tenant_id=tenant.id,
+                email=f"admin@{slug}.in",
+                full_name=f"{req.name.strip()} Hospital Admin",
+                role="ADMIN",
+                branch_code=default_branch_code,
+                password_hash=hash_password("Eye7@2026"),
+            ),
+            StaffUser(
+                tenant_id=tenant.id,
+                email=f"tpa@{slug}.in",
+                full_name=f"{req.name.strip()} TPA Lead",
+                role="TPA_COORDINATOR",
+                branch_code=default_branch_code,
+                password_hash=hash_password("Eye7@2026"),
+            ),
+        ]
     )
+    seed_whatsapp_templates_for_tenant(db, tenant)
     db.commit()
     db.refresh(tenant)
 
@@ -269,7 +284,7 @@ def create_tenant(
         "tenant": _serialize_tenant(db, tenant),
         "raw_api_key": raw_api_key,
         "raw_hms_webhook_secret": raw_wh_secret,
-        "demo_url": f"/?clinic={tenant.slug}",
+        "demo_url": f"/clinic/{tenant.slug}",
         "one_time_warning": "Store this API key & webhook secret securely now. They will not be displayed again.",
     }
 
@@ -585,6 +600,77 @@ def list_audit_logs(
     }
 
 
+@router.get("/whatsapp-templates")
+def list_super_admin_whatsapp_templates(
+    tenant_slug: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    _admin: SuperAdmin = Depends(require_super_admin),
+) -> Dict[str, Any]:
+    """Cross-tenant view of all WhatsApp templates configured by Hospital Admins."""
+    tenants = {t.id: t for t in db.query(Tenant).all()}
+    query = db.query(WhatsAppTemplate)
+    if tenant_slug and tenant_slug != "ALL":
+        t = db.query(Tenant).filter(Tenant.slug == tenant_slug).first()
+        if t:
+            query = query.filter(WhatsAppTemplate.tenant_id == t.id)
+    rows = query.order_by(WhatsAppTemplate.tenant_id.asc(), WhatsAppTemplate.sequence_order.asc()).limit(200).all()
+    return {
+        "templates": [
+            {
+                "id": tpl.id,
+                "tenant_slug": tenants[tpl.tenant_id].slug if tpl.tenant_id in tenants else "",
+                "tenant_name": tenants[tpl.tenant_id].name if tpl.tenant_id in tenants else "",
+                "name": tpl.name,
+                "category": tpl.category,
+                "language": tpl.language,
+                "trigger_event": tpl.trigger_event,
+                "body_text": tpl.body_text,
+                "sequence_order": tpl.sequence_order,
+                "is_active": bool(tpl.is_active),
+                "meta_status": tpl.meta_status,
+            }
+            for tpl in rows
+        ]
+    }
+
+
+@router.get("/chat-logs")
+def list_super_admin_chat_logs(
+    tenant_slug: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=300),
+    db: Session = Depends(get_db),
+    _admin: SuperAdmin = Depends(require_super_admin),
+) -> Dict[str, Any]:
+    """Cross-tenant WhatsApp conversation audit logs (with templates & delivery statuses)."""
+    tenants = {t.id: t for t in db.query(Tenant).all()}
+    query = db.query(ChatMessage)
+    if tenant_slug and tenant_slug != "ALL":
+        t = db.query(Tenant).filter(Tenant.slug == tenant_slug).first()
+        if t:
+            query = query.filter(ChatMessage.tenant_id == t.id)
+    rows = query.order_by(ChatMessage.id.desc()).limit(limit).all()
+    return {
+        "chat_logs": [
+            {
+                "id": m.id,
+                "tenant_slug": tenants[m.tenant_id].slug if m.tenant_id in tenants else "",
+                "patient_id": m.patient_id,
+                "thread_id": m.thread_id,
+                "sender": m.sender,
+                "channel": m.channel,
+                "text": m.text,
+                "template_name": m.template_name,
+                "template_params_json": m.template_params_json or [],
+                "delivery_status": m.delivery_status,
+                "route": m.route,
+                "red_flag": bool(m.red_flag),
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in rows
+        ]
+    }
+
+
 @router.post("/tenants/{tenant_id}/impersonate-log")
 def log_impersonation(
     tenant_id: int,
@@ -599,6 +685,6 @@ def log_impersonation(
         admin.email,
         "IMPERSONATION_LAUNCHED",
         tenant.slug,
-        {"launch_url": f"/?clinic={tenant.slug}"},
+        {"launch_url": f"/clinic/{tenant.slug}"},
     )
-    return {"launch_url": f"/?clinic={tenant.slug}", "tenant_slug": tenant.slug}
+    return {"launch_url": f"/clinic/{tenant.slug}", "tenant_slug": tenant.slug}

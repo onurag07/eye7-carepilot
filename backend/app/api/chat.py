@@ -91,6 +91,12 @@ def persist_chat_message(
     dossier_url: Optional[str] = None,
     red_flag: bool = False,
     attachment_label: Optional[str] = None,
+    template_name: Optional[str] = None,
+    template_params_json: Optional[List[Any]] = None,
+    delivery_status: str = "DELIVERED",
+    wa_message_id: Optional[str] = None,
+    route: Optional[str] = None,
+    metadata_json: Optional[Dict[str, Any]] = None,
 ) -> ChatMessage:
     msg = ChatMessage(
         tenant_id=tenant_id,
@@ -103,6 +109,12 @@ def persist_chat_message(
         dossier_url=dossier_url,
         red_flag=red_flag,
         attachment_label=attachment_label,
+        template_name=template_name,
+        template_params_json=template_params_json or [],
+        delivery_status=delivery_status,
+        wa_message_id=wa_message_id,
+        route=route,
+        metadata_json=metadata_json or {},
     )
     db.add(msg)
     db.commit()
@@ -112,7 +124,7 @@ def persist_chat_message(
 
 @router.get("/tenant/branding")
 def get_tenant_branding(tenant: Tenant = Depends(get_current_tenant)) -> Dict[str, Any]:
-    """Return clinic branding, theme colors, helpline & status for ?clinic=<slug>."""
+    """Return clinic branding, theme colors, helpline & status."""
     return {
         "id": tenant.id,
         "slug": tenant.slug,
@@ -125,6 +137,57 @@ def get_tenant_branding(tenant: Tenant = Depends(get_current_tenant)) -> Dict[st
         "status": tenant.status,
         "plan_tier": tenant.plan_tier,
         "feature_flags_json": tenant.feature_flags_json,
+    }
+
+
+@router.get("/tenants/{slug}/branding")
+def get_tenant_branding_by_slug(slug: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """SEO-friendly path-based branding endpoint (/api/tenants/{slug}/branding)."""
+    clean_slug = slug.strip().lower()
+    tenant = db.query(Tenant).filter(Tenant.slug == clean_slug).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail=f"Clinic tenant '{clean_slug}' not found.")
+    return {
+        "id": tenant.id,
+        "slug": tenant.slug,
+        "name": tenant.name,
+        "tagline": tenant.tagline,
+        "helpline": tenant.helpline,
+        "city": tenant.city,
+        "primary_color": tenant.primary_color,
+        "accent_color": tenant.accent_color,
+        "status": tenant.status,
+        "plan_tier": tenant.plan_tier,
+        "feature_flags_json": tenant.feature_flags_json,
+    }
+
+
+@router.get("/tenants/{slug}/patients/public")
+def list_public_patients_by_slug(slug: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """SEO-friendly path-based patient selector endpoint."""
+    clean_slug = slug.strip().lower()
+    tenant = db.query(Tenant).filter(Tenant.slug == clean_slug).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail=f"Clinic tenant '{clean_slug}' not found.")
+    if str(tenant.status).upper() == "SUSPENDED":
+        raise HTTPException(status_code=403, detail="Tenant account is suspended")
+    patients = (
+        db.query(Patient)
+        .filter(Patient.tenant_id == tenant.id)
+        .order_by(Patient.id.asc())
+        .all()
+    )
+    return {
+        "tenant_slug": tenant.slug,
+        "patients": [
+            {
+                "id": p.id,
+                "patient_code": p.patient_code,
+                "name": p.name,
+                "phone": p.phone,
+            }
+            for p in patients
+        ],
     }
 
 
@@ -187,6 +250,11 @@ def get_chat_history(
                 "dossierUrl": r.dossier_url,
                 "redFlag": r.red_flag,
                 "attachmentLabel": r.attachment_label,
+                "templateName": r.template_name,
+                "templateParams": r.template_params_json or [],
+                "deliveryStatus": r.delivery_status or "DELIVERED",
+                "route": r.route,
+                "metadata": r.metadata_json or {},
                 "timestamp": r.created_at.strftime("%I:%M %p") if r.created_at else "",
             }
             for r in rows
@@ -216,6 +284,8 @@ def chat_endpoint(
         channel="web_sim",
         text=req.text,
         attachment_label=req.sample_doc_name,
+        delivery_status="RECEIVED",
+        metadata_json={"dpdp_consent": bool(req.dpdp_consent or patient.dpdp_consent)},
     )
 
     attachment_extracted = None
@@ -237,6 +307,8 @@ def chat_endpoint(
                 channel="web_sim",
                 text=err_msg,
                 quick_replies=["I Consent (DPDP Act)"],
+                route="dpdp_gate",
+                delivery_status="DELIVERED",
             )
             return {
                 "patient_id": patient.id,
@@ -286,6 +358,14 @@ def chat_endpoint(
         quick_replies=quick_replies,
         dossier_url=dossier_url,
         red_flag=red_flag,
+        route=result.get("route"),
+        delivery_status="DELIVERED",
+        metadata_json={
+            "claim_id": result.get("claim_id"),
+            "appointment_id": result.get("appointment_id"),
+            "escalation_id": result.get("escalation_id"),
+            "hitl_status": result.get("hitl_status"),
+        },
     )
 
     db.refresh(patient)
@@ -334,6 +414,7 @@ async def chat_upload_endpoint(
         channel="web_sim",
         text=text,
         attachment_label=file.filename,
+        delivery_status="RECEIVED",
     )
 
     ok, err_msg = check_dpdp_consent(dpdp_consent or patient.dpdp_consent)
@@ -347,6 +428,8 @@ async def chat_upload_endpoint(
             channel="web_sim",
             text=err_msg,
             quick_replies=["I Consent (DPDP Act)"],
+            route="dpdp_gate",
+            delivery_status="DELIVERED",
         )
         return {
             "patient_id": patient.id,
@@ -392,6 +475,9 @@ async def chat_upload_endpoint(
         quick_replies=quick_replies,
         dossier_url=dossier_url,
         red_flag=red_flag,
+        route=result.get("route"),
+        delivery_status="DELIVERED",
+        metadata_json={"claim_id": result.get("claim_id"), "attachment": file.filename},
     )
 
     return {

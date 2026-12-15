@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
+from app.api.whatsapp_templates import render_active_template
 from app.db.database import get_db
 from app.db.models import Claim, ClaimDoc, StaffUser, StatusEvent, Tenant
 from app.graph.workflow import resume_carepilot_hitl
@@ -29,7 +30,7 @@ from app.services.insurer_autofill import (
 )
 from app.services.pdf_dossier import generate_claim_dossier_pdf
 from app.services.webhook_dispatcher import dispatch_hms_webhook
-from app.services.whatsapp_service import send_whatsapp_cloud_message
+from app.services.whatsapp_service import send_whatsapp_cloud_message, send_whatsapp_template_message
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
 optional_bearer = HTTPBearer(auto_error=False)
@@ -116,10 +117,14 @@ async def toggle_claim_document(
 
     if claim.patient and doc.status == "PRESENT":
         clinic_label = tenant.name if tenant else "CarePilot"
-        wa_msg = (
+        fallback_doc_msg = (
             f"**Document Verified ({claim.claim_ref}):**\n"
             f"{clinic_label} TPA Desk ne aapka **{doc.doc_type}** verify kar liya hai. "
             f"Ab aapki claim readiness **{claim.readiness_score_pct}%** hai!"
+        )
+        doc_params = [claim.claim_ref, doc.doc_type, str(claim.readiness_score_pct)]
+        tmpl_name, wa_msg, tmpl_btns = render_active_template(
+            db, claim.tenant_id, "CLAIM_DOC_VERIFIED", doc_params, fallback_doc_msg
         )
         persist_chat_message(
             db,
@@ -129,7 +134,13 @@ async def toggle_claim_document(
             sender="staff_push",
             channel="whatsapp_push",
             text=wa_msg,
+            quick_replies=tmpl_btns or [],
             dossier_url=f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}",
+            template_name=tmpl_name,
+            template_params_json=doc_params if tmpl_name else [],
+            delivery_status="DELIVERED",
+            route="claim_doc_verified",
+            metadata_json={"claim_ref": claim.claim_ref, "doc_type": doc.doc_type},
         )
 
     return {
@@ -175,6 +186,14 @@ async def submit_hitl_decision(
         claim.forwarded_at = now
         new_stage = "Insurance Pre-Auth / Self-Pay"
         event_title = f"HITL Forwarded Autofill Packet -> {portal_meta['portal_name']}"
+        trigger_event = "CLAIM_FORWARDED_TO_INSURER"
+        tmpl_params = [
+            claim.claim_ref,
+            clinic_label,
+            portal_meta["portal_name"],
+            portal_meta["rohini_hospital_id"],
+            f"{claim.estimated_insurer_share_inr:,}",
+        ]
         wa_msg = (
             f"**Real-Time Claim Update ({claim.claim_ref}):**\n"
             f"Hamare {clinic_label} TPA Coordinator ({staff.full_name}) ne aapki details verify karke **auto-filled claim packet** seedha **{portal_meta['portal_name']}** "
@@ -187,6 +206,14 @@ async def submit_hitl_decision(
         claim.status = "PRE_AUTH_APPROVED"
         new_stage = "Surgery Scheduled"
         event_title = f"Insurer Pre-Auth Approved ({claim.claim_ref})"
+        trigger_event = "CLAIM_PRE_AUTH_APPROVED"
+        tmpl_params = [
+            claim.patient.name if claim.patient else "Patient",
+            claim.claim_ref,
+            portal_meta["portal_name"],
+            f"{claim.estimated_insurer_share_inr:,}",
+            f"{claim.estimated_patient_oop_inr:,}",
+        ]
         wa_msg = (
             f"**Good News! Pre-Auth Approved ({claim.claim_ref})**\n"
             f"**{portal_meta['portal_name']}** ne aapka cashless/reimbursement pre-auth approve kar diya hai!\n"
@@ -199,6 +226,13 @@ async def submit_hitl_decision(
         claim.settled_at = now
         new_stage = "Reimbursement Settled"
         event_title = f"Claim Settled ({claim.claim_ref})"
+        trigger_event = "CLAIM_SETTLED"
+        tmpl_params = [
+            claim.claim_ref,
+            claim.procedure_type,
+            portal_meta["portal_name"],
+            f"{claim.estimated_insurer_share_inr:,}",
+        ]
         wa_msg = (
             f"**Claim Settled! ({claim.claim_ref})**\n"
             f"**{portal_meta['portal_name']}** dwara aapka claim **SETTLE** ho gaya hai (₹{claim.estimated_insurer_share_inr:,}).\n"
@@ -210,6 +244,13 @@ async def submit_hitl_decision(
         new_stage = claim.patient.current_stage if claim.patient else "Insurance Pre-Auth / Self-Pay"
         event_title = f"TPA Hold / Missing Docs ({claim.claim_ref})"
         missing = [d.doc_type for d in claim.documents if d.status != "PRESENT"]
+        trigger_event = "DOCS_MISSING_ALERT"
+        tmpl_params = [
+            claim.claim_ref,
+            claim.procedure_type,
+            str(claim.readiness_score_pct),
+            ", ".join(missing) if missing else (req.tpa_notes or "Mandatory document"),
+        ]
         wa_msg = (
             f"**Action Needed on Claim ({claim.claim_ref}):**\n"
             f"{clinic_label} TPA Coordinator ne aapka claim hold kiya hai.\n"
@@ -217,6 +258,12 @@ async def submit_hitl_decision(
             + (f"• **Missing Docs:** {', '.join(missing)}\n" if missing else "")
             + "Kripya missing document yahin WhatsApp par upload karein taaki hum turant insurer ko forward kar sakein."
         )
+
+    tmpl_name, rendered_msg, tmpl_btns = render_active_template(
+        db, claim.tenant_id, trigger_event, tmpl_params, wa_msg
+    )
+    final_wa_msg = rendered_msg if tmpl_name else wa_msg
+    final_quick_replies = tmpl_btns if tmpl_btns else ["Download Claim Dossier PDF", "View My 7-Stage Status"]
 
     if req.tpa_notes:
         claim.tpa_notes = req.tpa_notes
@@ -228,7 +275,7 @@ async def submit_hitl_decision(
                 patient_id=claim.patient_id,
                 stage=new_stage,
                 title=event_title,
-                detail=req.tpa_notes or wa_msg.split("\n")[1],
+                detail=req.tpa_notes or final_wa_msg.split("\n")[0],
                 actor=f"{staff.full_name} ({staff.role})",
             )
         )
@@ -238,6 +285,10 @@ async def submit_hitl_decision(
     if claim.patient:
         tid = claim.thread_id or f"sim_{tenant.slug if tenant else 'eye7'}_{claim.patient_id}"
         signed_dossier = f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}"
+        if tmpl_name:
+            sent = await send_whatsapp_template_message(claim.patient.phone, tmpl_name, tmpl_params)
+        else:
+            sent = await send_whatsapp_cloud_message(claim.patient.phone, final_wa_msg)
         persist_chat_message(
             db,
             tenant_id=claim.tenant_id,
@@ -245,11 +296,15 @@ async def submit_hitl_decision(
             thread_id=tid,
             sender="staff_push",
             channel="whatsapp_push",
-            text=wa_msg,
-            quick_replies=["Download Claim Dossier PDF", "View My 7-Stage Status"],
+            text=final_wa_msg,
+            quick_replies=final_quick_replies,
             dossier_url=signed_dossier,
+            template_name=tmpl_name,
+            template_params_json=tmpl_params if tmpl_name else [],
+            delivery_status="SENT" if sent else "DELIVERED",
+            route=trigger_event.lower(),
+            metadata_json={"claim_ref": claim.claim_ref, "decision": raw_dec, "portal_code": portal_code},
         )
-        await send_whatsapp_cloud_message(claim.patient.phone, wa_msg)
 
     if tenant:
         await dispatch_hms_webhook(

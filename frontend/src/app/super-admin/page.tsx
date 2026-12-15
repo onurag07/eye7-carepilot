@@ -14,6 +14,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -35,7 +36,9 @@ import {
   fetchAuditLogs,
   fetchCrossTenantWebhooks,
   fetchPlatformOverview,
+  fetchSuperAdminChatLogs,
   fetchSuperAdminMe,
+  fetchSuperAdminTemplates,
   fetchTenantBranches,
   fetchTenants,
   logImpersonation,
@@ -46,7 +49,9 @@ import {
   retryWebhookDelivery,
   rotateTenantApiKey,
   rotateTenantWebhookSecret,
+  SuperAdminChatLogItem,
   SuperAdminProfile,
+  SuperAdminTemplateItem,
   TenantBranchItem,
   TenantRecord,
   WebhookDeliveryItem,
@@ -63,6 +68,8 @@ export default function SuperAdminPage() {
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookDeliveryItem[]>([]);
   const [aiLogs, setAiLogs] = useState<AIUsageLogItem[]>([]);
+  const [waTemplates, setWaTemplates] = useState<SuperAdminTemplateItem[]>([]);
+  const [chatLogs, setChatLogs] = useState<SuperAdminChatLogItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   // Filters
@@ -113,18 +120,22 @@ export default function SuperAdminPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [ov, tn, wh, ai, au] = await Promise.all([
+      const [ov, tn, wh, ai, au, tpl, cl] = await Promise.all([
         fetchPlatformOverview(),
         fetchTenants({ status: statusFilter, plan_tier: planFilter, search }),
         fetchCrossTenantWebhooks(whTenantFilter, whStatusFilter),
         fetchAIUsageLogs(whTenantFilter),
         fetchAuditLogs(60, 0),
+        fetchSuperAdminTemplates(whTenantFilter),
+        fetchSuperAdminChatLogs(whTenantFilter),
       ]);
       setOverview(ov);
       setTenants(tn.tenants);
       setWebhooks(wh.webhooks);
       setAiLogs(ai.ai_usage_logs);
       setAuditLogs(au.audit_logs);
+      setWaTemplates(tpl.templates);
+      setChatLogs(cl.chat_logs);
     } catch (err: unknown) {
       if (err instanceof Error && err.message === "SA_UNAUTHORIZED") {
         router.replace("/super-admin/login");
@@ -287,7 +298,7 @@ export default function SuperAdminPage() {
 
         <div className="flex items-center gap-3">
           <Link
-            href="/?clinic=eye7"
+            href="/clinic/eye7"
             className="text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium inline-flex items-center gap-1.5"
           >
             <ExternalLink className="w-3.5 h-3.5" />
@@ -394,7 +405,7 @@ export default function SuperAdminPage() {
                                 />
                                 <div>
                                   <div className="font-bold text-slate-900">{t.name}</div>
-                                  <div className="text-[11px] font-mono text-slate-500">?clinic={t.slug}</div>
+                                  <div className="text-[11px] font-mono text-slate-500">/clinic/{t.slug}</div>
                                 </div>
                               </div>
                             </td>
@@ -852,6 +863,82 @@ export default function SuperAdminPage() {
                         <td className="px-4 py-2 text-slate-600">{log.provider_used} / {log.model_used}</td>
                         <td className="px-4 py-2 tabular-nums">{log.est_tokens}</td>
                         <td className="px-4 py-2 tabular-nums">{log.latency_ms}ms</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+                <div className="px-4 py-2.5 border-b border-slate-200 flex items-center gap-2 text-xs font-bold text-slate-900">
+                  <FileText className="w-4 h-4 text-teal-700" />
+                  Clinic WhatsApp Templates ({waTemplates.length})
+                </div>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2">Clinic</th>
+                      <th className="px-4 py-2">Seq</th>
+                      <th className="px-4 py-2">Template Name</th>
+                      <th className="px-4 py-2">Trigger</th>
+                      <th className="px-4 py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {waTemplates.slice(0, 30).map((tpl) => (
+                      <tr key={tpl.id}>
+                        <td className="px-4 py-2 font-mono">{tpl.tenant_slug}</td>
+                        <td className="px-4 py-2 font-bold">#{tpl.sequence_order}</td>
+                        <td className="px-4 py-2 font-mono text-slate-900">{tpl.name}</td>
+                        <td className="px-4 py-2 text-indigo-700 font-semibold">{tpl.trigger_event}</td>
+                        <td className="px-4 py-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              tpl.is_active
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-slate-200 text-slate-600"
+                            }`}
+                          >
+                            {tpl.is_active ? "ACTIVE" : "PAUSED"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+                <div className="px-4 py-2.5 border-b border-slate-200 flex items-center gap-2 text-xs font-bold text-slate-900">
+                  <MessageSquare className="w-4 h-4 text-emerald-700" />
+                  WhatsApp Chat Audit Trail ({chatLogs.length})
+                </div>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2">Clinic</th>
+                      <th className="px-4 py-2">Sender</th>
+                      <th className="px-4 py-2">Template / Route</th>
+                      <th className="px-4 py-2">Status</th>
+                      <th className="px-4 py-2">Message Preview</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {chatLogs.slice(0, 30).map((m) => (
+                      <tr key={m.id}>
+                        <td className="px-4 py-2 font-mono">{m.tenant_slug}</td>
+                        <td className="px-4 py-2 font-semibold">{m.sender}</td>
+                        <td className="px-4 py-2 font-mono text-[11px] text-indigo-700">
+                          {m.template_name || m.route || m.channel}
+                        </td>
+                        <td className="px-4 py-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[10px] font-bold">
+                            {m.delivery_status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2 text-slate-600 truncate max-w-[340px]">
+                          {m.text}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

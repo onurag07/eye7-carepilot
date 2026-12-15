@@ -169,9 +169,18 @@ export default function StaffLoginCard({
             </div>
           </div>
         ) : (
-          <div className="text-center text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-            Clinic TPA Login: <code className="font-mono font-semibold">{defaultEmail}</code> /{" "}
-            <code className="font-mono">Eye7@2026</code>
+          <div className="text-center text-[11px] text-slate-600 bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-1">
+            <div>
+              Hospital Admin:{" "}
+              <code className="font-mono font-semibold">
+                {clinicSlug === "vision-plus-noida" ? "admin@visionplus.in" : `admin@${clinicSlug}.in`}
+              </code>
+            </div>
+            <div>
+              TPA Desk:{" "}
+              <code className="font-mono font-semibold">{defaultEmail}</code> • Password:{" "}
+              <code className="font-mono">Eye7@2026</code>
+            </div>
           </div>
         )}
       </div>

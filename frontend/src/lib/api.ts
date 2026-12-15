@@ -207,7 +207,26 @@ export interface PersistedChatMessage {
   dossierUrl?: string | null;
   redFlag?: boolean;
   attachmentLabel?: string | null;
+  templateName?: string | null;
+  deliveryStatus?: string;
+  route?: string | null;
   timestamp: string;
+}
+
+export interface WhatsAppTemplateItem {
+  id: number;
+  tenant_id: number;
+  name: string;
+  category: string;
+  language: string;
+  trigger_event: string;
+  body_text: string;
+  variables_json: string[];
+  buttons_json: string[];
+  sequence_order: number;
+  is_active: boolean;
+  meta_status: string;
+  created_at?: string | null;
 }
 
 export type HitlDecisionType =
@@ -249,7 +268,7 @@ export function getFullApiUrl(path: string): string {
 }
 
 export async function fetchTenantBranding(slug: string): Promise<TenantBranding> {
-  const res = await fetch(`${API_BASE}/api/tenant/branding?clinic=${encodeURIComponent(slug)}`, {
+  const res = await fetch(`${API_BASE}/api/tenants/${encodeURIComponent(slug)}/branding`, {
     cache: "no-store",
   });
   if (!res.ok) throw new Error(`Clinic '${slug}' not found`);
@@ -298,10 +317,13 @@ export function logoutStaff(): void {
 }
 
 export async function fetchPublicPatients(): Promise<PublicPatientItem[]> {
-  const res = await fetch(`${API_BASE}/api/patients/public`, {
-    headers: tenantHeaders(),
-    cache: "no-store",
-  });
+  const res = await fetch(
+    `${API_BASE}/api/tenants/${encodeURIComponent(activeTenantSlug)}/patients/public`,
+    {
+      headers: tenantHeaders(),
+      cache: "no-store",
+    }
+  );
   if (!res.ok) return [];
   const data = await res.json();
   return data.patients || [];
@@ -402,4 +424,97 @@ export async function resolveEscalation(
     body: JSON.stringify({ assigned_doctor: assignedDoctor, status }),
   });
   if (!res.ok) throw new Error(`Escalation resolve failed: ${res.status}`);
+}
+
+export async function fetchWhatsAppTemplates(): Promise<{
+  can_edit: boolean;
+  templates: WhatsAppTemplateItem[];
+}> {
+  const res = await fetch(
+    `${API_BASE}/api/tenants/${encodeURIComponent(activeTenantSlug)}/whatsapp/templates`,
+    {
+      headers: authHeaders(),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Templates fetch failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function createWhatsAppTemplate(payload: {
+  name: string;
+  category: string;
+  language: string;
+  trigger_event: string;
+  body_text: string;
+  buttons_json: string[];
+  is_active: boolean;
+}): Promise<WhatsAppTemplateItem> {
+  const res = await fetch(`${API_BASE}/api/whatsapp/templates`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Create template failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.template;
+}
+
+export async function updateWhatsAppTemplate(
+  id: number,
+  payload: Partial<{
+    name: string;
+    category: string;
+    language: string;
+    trigger_event: string;
+    body_text: string;
+    buttons_json: string[];
+    is_active: boolean;
+    sequence_order: number;
+  }>
+): Promise<WhatsAppTemplateItem> {
+  const res = await fetch(`${API_BASE}/api/whatsapp/templates/${id}`, {
+    method: "PATCH",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Update template failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.template;
+}
+
+export async function deleteWhatsAppTemplate(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/whatsapp/templates/${id}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Delete template failed: ${res.status}`);
+  }
+}
+
+export async function reorderWhatsAppTemplates(
+  orderedIds: number[]
+): Promise<WhatsAppTemplateItem[]> {
+  const res = await fetch(`${API_BASE}/api/whatsapp/templates/reorder`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ ordered_ids: orderedIds }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Reorder failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.templates || [];
 }

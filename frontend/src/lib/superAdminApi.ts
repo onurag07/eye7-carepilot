@@ -271,6 +271,50 @@ export const fetchAuditLogs = (limit = 50, offset = 0) =>
     `/api/super-admin/audit-logs?limit=${limit}&offset=${offset}`
   );
 
+export interface SuperAdminTemplateItem {
+  id: number;
+  tenant_slug: string;
+  tenant_name: string;
+  name: string;
+  category: string;
+  language: string;
+  trigger_event: string;
+  body_text: string;
+  sequence_order: number;
+  is_active: boolean;
+  meta_status: string;
+}
+
+export interface SuperAdminChatLogItem {
+  id: number;
+  tenant_slug: string;
+  patient_id: number;
+  thread_id: string;
+  sender: string;
+  channel: string;
+  text: string;
+  template_name?: string | null;
+  template_params_json?: string[];
+  delivery_status: string;
+  route?: string | null;
+  red_flag: boolean;
+  created_at?: string | null;
+}
+
+export const fetchSuperAdminTemplates = (tenantSlug?: string) => {
+  const qs = tenantSlug && tenantSlug !== "ALL" ? `?tenant_slug=${tenantSlug}` : "";
+  return saFetch<{ templates: SuperAdminTemplateItem[] }>(
+    `/api/super-admin/whatsapp-templates${qs}`
+  );
+};
+
+export const fetchSuperAdminChatLogs = (tenantSlug?: string) => {
+  const qs = tenantSlug && tenantSlug !== "ALL" ? `?tenant_slug=${tenantSlug}` : "";
+  return saFetch<{ chat_logs: SuperAdminChatLogItem[] }>(
+    `/api/super-admin/chat-logs${qs}`
+  );
+};
+
 export const logImpersonation = (tenantId: number) =>
   saFetch<{ launch_url: string; tenant_slug: string }>(
     `/api/super-admin/tenants/${tenantId}/impersonate-log`,

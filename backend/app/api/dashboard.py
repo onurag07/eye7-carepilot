@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
 from app.api.deps import enforce_tenant_active
+from app.api.whatsapp_templates import render_active_template
 from app.db.database import get_db
 from app.db.models import Appointment, Branch, Claim, Escalation, Patient, StaffUser, Tenant
 from app.rules.insurance_rules import evaluate_sla_status
@@ -20,7 +21,7 @@ from app.services.insurer_autofill import (
     resolve_portal_code,
 )
 from app.services.webhook_dispatcher import dispatch_hms_webhook
-from app.services.whatsapp_service import send_whatsapp_cloud_message
+from app.services.whatsapp_service import send_whatsapp_cloud_message, send_whatsapp_template_message
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -222,11 +223,20 @@ async def resolve_escalation(
     db.commit()
 
     if esc.patient:
-        wa_msg = (
+        fallback_msg = (
             f"**Live Emergency Update ({esc.patient.name}):**\n"
             f"{tenant.name} On-Call Ophthalmologist **{req.assigned_doctor}** ne aapka urgent alert accept kar liya hai aur aapse abhi connect kar rahe hain. "
             f"Emergency Helpline: **{tenant.helpline}**."
         )
+        esc_params = [esc.patient.name, req.assigned_doctor, tenant.helpline]
+        tmpl_name, rendered_msg, tmpl_btns = render_active_template(
+            db, tenant.id, "CLINICAL_ESCALATION", esc_params, fallback_msg
+        )
+        final_msg = rendered_msg if tmpl_name else fallback_msg
+        if tmpl_name:
+            sent = await send_whatsapp_template_message(esc.patient.phone, tmpl_name, esc_params)
+        else:
+            sent = await send_whatsapp_cloud_message(esc.patient.phone, final_msg)
         persist_chat_message(
             db,
             tenant_id=tenant.id,
@@ -234,10 +244,15 @@ async def resolve_escalation(
             thread_id=f"sim_{tenant.slug}_{esc.patient_id}",
             sender="staff_push",
             channel="whatsapp_push",
-            text=wa_msg,
+            text=final_msg,
+            quick_replies=tmpl_btns or [],
             red_flag=True,
+            template_name=tmpl_name,
+            template_params_json=esc_params if tmpl_name else [],
+            delivery_status="SENT" if sent else "DELIVERED",
+            route="clinical_red_flag",
+            metadata_json={"escalation_id": esc.id, "assigned_doctor": req.assigned_doctor},
         )
-        await send_whatsapp_cloud_message(esc.patient.phone, wa_msg)
 
     await dispatch_hms_webhook(
         db,

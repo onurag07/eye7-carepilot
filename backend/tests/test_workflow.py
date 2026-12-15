@@ -226,10 +226,10 @@ def test_insurance_claim_hitl_autofill_forward_and_whatsapp_push(isolated_test_d
     assert settled.json()["status"] == "CLAIM_SETTLED"
 
     hist = client.get(f"/api/chat/history/{aarav.id}").json()
-    assert len(hist["messages"]) == 2
-    assert hist["messages"][0]["sender"] == "staff_push"
-    assert "auto-filled claim packet" in hist["messages"][0]["text"]
-    assert "SETTLE" in hist["messages"][1]["text"]
+    staff_msgs = [m for m in hist["messages"] if m["sender"] == "staff_push"]
+    assert len(staff_msgs) == 2
+    assert "auto-filled claim packet" in staff_msgs[0]["text"]
+    assert "SETTLE" in staff_msgs[1]["text"]
 
 
 def test_insurance_claim_hitl_pause_and_resume(isolated_test_db):

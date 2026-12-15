@@ -15,6 +15,7 @@ from app.api.super_admin import router as super_admin_router
 from app.api.super_admin_auth import router as super_admin_auth_router
 from app.api.tpa_v1 import router as tpa_v1_router
 from app.api.whatsapp import router as whatsapp_router
+from app.api.whatsapp_templates import router as whatsapp_templates_router
 from app.config import get_settings
 from app.db.database import SessionLocal, close_pg_pool, init_db
 from app.db.seed import seed_database
@@ -59,6 +60,7 @@ app.include_router(super_admin_router)
 app.include_router(tpa_v1_router)
 app.include_router(chat_router)
 app.include_router(whatsapp_router)
+app.include_router(whatsapp_templates_router)
 app.include_router(dashboard_router)
 app.include_router(claims_router)
 

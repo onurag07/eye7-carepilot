@@ -321,7 +321,34 @@ class ChatMessage(Base):
     dossier_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     red_flag: Mapped[bool] = mapped_column(Boolean, default=False)
     attachment_label: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    template_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    template_params_json: Mapped[list] = mapped_column(JSON, default=list)
+    delivery_status: Mapped[str] = mapped_column(String(24), default="DELIVERED")  # SENT | DELIVERED | READ
+    wa_message_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    route: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WhatsAppTemplate(Base):
+    __tablename__ = "whatsapp_templates"
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_wa_tpl_tenant_name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="UTILITY")  # UTILITY | MARKETING | AUTHENTICATION
+    language: Mapped[str] = mapped_column(String(16), default="en")
+    trigger_event: Mapped[str] = mapped_column(String(64), nullable=False)
+    body_text: Mapped[str] = mapped_column(Text, nullable=False)
+    variables_json: Mapped[list] = mapped_column(JSON, default=list)
+    buttons_json: Mapped[list] = mapped_column(JSON, default=list)
+    sequence_order: Mapped[int] = mapped_column(Integer, default=1)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    meta_status: Mapped[str] = mapped_column(String(24), default="APPROVED")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship("Tenant")
 
 
 class StaffUser(Base):

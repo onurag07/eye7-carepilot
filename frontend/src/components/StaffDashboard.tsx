@@ -12,6 +12,7 @@ import {
   Download,
   FileCheck2,
   History,
+  MessageSquarePlus,
   Search,
   UserCheck,
 } from "lucide-react";
@@ -23,8 +24,14 @@ import {
 } from "@/lib/api";
 import ClaimReviewModal from "./ClaimReviewModal";
 import PatientTimeline from "./PatientTimeline";
+import WhatsAppTemplateDesigner from "./WhatsAppTemplateDesigner";
 
-export type DashboardTab = "appointments" | "claims" | "lifecycle" | "escalations";
+export type DashboardTab =
+  | "appointments"
+  | "claims"
+  | "lifecycle"
+  | "escalations"
+  | "templates";
 
 interface StaffDashboardProps {
   data: DashboardSummary | null;
@@ -34,6 +41,8 @@ interface StaffDashboardProps {
   onSelectPatient: (id: number) => void;
   onRefresh: () => void;
   pulseSync: boolean;
+  staffRole?: string;
+  clinicName?: string;
 }
 
 function ClaimPipelineStepper({ status }: { status: string }) {
@@ -84,6 +93,8 @@ export default function StaffDashboard({
   onSelectPatient,
   onRefresh,
   pulseSync,
+  staffRole = "TPA_COORDINATOR",
+  clinicName = "Eye7 Eye Hospitals",
 }: StaffDashboardProps) {
   const [branchFilter, setBranchFilter] = useState<string>("ALL");
   const [claimFilter, setClaimFilter] = useState<string>("ALL");
@@ -203,6 +214,18 @@ export default function StaffDashboard({
                 {openAlertsCount}
               </span>
             )}
+          </button>
+
+          <button
+            onClick={() => onTabChange("templates")}
+            className={`px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+              activeTab === "templates"
+                ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            WA Templates
           </button>
         </div>
 
@@ -579,6 +602,11 @@ export default function StaffDashboard({
               ))
             )}
           </div>
+        )}
+
+        {/* TAB 5: WHATSAPP TEMPLATE DESIGNER (ADMIN ONLY EDIT) */}
+        {activeTab === "templates" && (
+          <WhatsAppTemplateDesigner staffRole={staffRole} clinicName={clinicName} />
         )}
       </div>
 

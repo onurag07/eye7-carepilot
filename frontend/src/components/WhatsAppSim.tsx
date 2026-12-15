@@ -23,6 +23,8 @@ export interface ChatBubble {
   dossierUrl?: string | null;
   redFlag?: boolean;
   attachmentLabel?: string | null;
+  templateName?: string | null;
+  deliveryStatus?: string;
 }
 
 interface WhatsAppSimProps {
@@ -220,8 +222,20 @@ export default function WhatsAppSim({
                 }`}
               >
                 {isStaffPush && (
-                  <div className="mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-semibold">
-                    Live Staff / TPA Real-Time Update
+                  <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-semibold">
+                      Live Staff / TPA Real-Time Update
+                    </span>
+                    {m.templateName && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[9.5px] font-semibold">
+                        Template: {m.templateName}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {!isStaffPush && m.templateName && (
+                  <div className="mb-1 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono text-[9.5px] font-semibold">
+                    Template: {m.templateName}
                   </div>
                 )}
                 {m.attachmentLabel && (
@@ -255,7 +269,12 @@ export default function WhatsAppSim({
                   </a>
                 )}
 
-                <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-slate-400">
+                <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-slate-400">
+                  {m.deliveryStatus && (
+                    <span className="uppercase tracking-wider text-[9px] font-semibold text-slate-400">
+                      {m.deliveryStatus}
+                    </span>
+                  )}
                   <span>{m.timestamp}</span>
                   {isPatient && <CheckCheck className="w-3.5 h-3.5 text-sky-600" />}
                 </div>
