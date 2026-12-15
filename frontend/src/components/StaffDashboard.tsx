@@ -6,6 +6,8 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   FileCheck2,
@@ -33,6 +35,46 @@ interface StaffDashboardProps {
   pulseSync: boolean;
 }
 
+function ClaimPipelineStepper({ status }: { status: string }) {
+  const stepIndex =
+    status === "CLAIM_SETTLED"
+      ? 4
+      : status === "PRE_AUTH_APPROVED" || status === "APPROVED"
+      ? 3
+      : status === "FORWARDED_TO_INSURER"
+      ? 2
+      : 1;
+  const steps = ["IRDAI Audit", "TPA HITL", "Insurer Autofill", "Settled"];
+
+  return (
+    <div className="grid grid-cols-4 gap-1.5 pt-1">
+      {steps.map((label, idx) => {
+        const activeOrDone = idx < stepIndex;
+        return (
+          <div key={label} className="flex flex-col gap-1">
+            <div
+              className={`h-1.5 rounded-full ${
+                status === "REJECTED" && idx === 1
+                  ? "bg-rose-500"
+                  : activeOrDone
+                  ? "bg-[#0F4C5C]"
+                  : "bg-slate-200"
+              }`}
+            />
+            <span
+              className={`text-[10px] font-medium ${
+                activeOrDone ? "text-[#0F4C5C] font-semibold" : "text-slate-400"
+              }`}
+            >
+              {idx + 1}. {label}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function StaffDashboard({
   data,
   activeTab,
@@ -43,12 +85,13 @@ export default function StaffDashboard({
   pulseSync,
 }: StaffDashboardProps) {
   const [branchFilter, setBranchFilter] = useState<string>("ALL");
+  const [showBranchSchedules, setShowBranchSchedules] = useState<boolean>(false);
   const [reviewClaim, setReviewClaim] = useState<ClaimItem | null>(null);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
 
   if (!data) {
     return (
-      <section className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+      <section className="flex-1 bg-white rounded-2xl border border-slate-200 p-8 flex items-center justify-center text-sm text-slate-500">
         Connecting to Eye7 CarePilot Command Center...
       </section>
     );
@@ -76,40 +119,40 @@ export default function StaffDashboard({
 
   return (
     <section
-      className={`flex flex-col bg-white rounded-xl border shadow-sm overflow-hidden h-[calc(100vh-132px)] min-h-[580px] transition-all ${
-        pulseSync ? "border-teal-500 ring-2 ring-teal-400/30" : "border-slate-200"
+      className={`flex flex-col flex-1 min-h-0 bg-white rounded-2xl border shadow-sm overflow-hidden h-[640px] lg:h-full transition-all ${
+        pulseSync ? "border-teal-500 ring-2 ring-teal-400/30" : "border-slate-200/90"
       }`}
     >
-      {/* 4-Tab Navigation Header */}
-      <div className="bg-slate-50 border-b border-slate-200 px-3 pt-2.5 flex items-center justify-between gap-2 overflow-x-auto">
+      {/* 4-Tab Executive Header */}
+      <div className="bg-slate-50/90 border-b border-slate-200 px-3 pt-2.5 flex items-center justify-between gap-2 overflow-x-auto shrink-0">
         <div className="flex items-center gap-1">
           <button
             onClick={() => onTabChange("appointments")}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "appointments"
                 ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
           >
             <Calendar className="w-3.5 h-3.5" />
-            Branch Appointments ({data.appointments.length})
+            Appointments ({data.appointments.length})
           </button>
 
           <button
             onClick={() => onTabChange("claims")}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "claims"
                 ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
           >
             <FileCheck2 className="w-3.5 h-3.5" />
-            TPA & Reimbursement ({data.claims.length})
+            TPA & Claims ({data.claims.length})
           </button>
 
           <button
             onClick={() => onTabChange("lifecycle")}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "lifecycle"
                 ? "border-[#0F4C5C] text-[#0F4C5C] bg-white"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -121,14 +164,14 @@ export default function StaffDashboard({
 
           <button
             onClick={() => onTabChange("escalations")}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
               activeTab === "escalations"
                 ? "border-rose-600 text-rose-700 bg-white"
                 : "border-transparent text-slate-600 hover:text-slate-900"
             }`}
           >
             <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
-            Clinical Escalations
+            Escalations
             {openAlertsCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px]">
                 {openAlertsCount}
@@ -137,57 +180,72 @@ export default function StaffDashboard({
           </button>
         </div>
 
-        <span className="text-[10px] font-medium text-slate-400 pb-2 pr-1 shrink-0">
-          Auto-Sync Active
+        <span className="hidden sm:inline-flex items-center gap-1.5 text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full mb-1.5 shrink-0">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          Live Sync
         </span>
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4">
         {/* TAB 1: BRANCH APPOINTMENTS */}
         {activeTab === "appointments" && (
           <div className="space-y-3">
-            {/* 6-Centre Filter Chips */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                onClick={() => setBranchFilter("ALL")}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
-                  branchFilter === "ALL"
-                    ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                }`}
-              >
-                All 6 Centres
-              </button>
-              {data.branches.map((b) => (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
-                  key={b.code}
-                  onClick={() => setBranchFilter(b.code)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
-                    branchFilter === b.code
+                  onClick={() => setBranchFilter("ALL")}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition ${
+                    branchFilter === "ALL"
                       ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
                       : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                   }`}
                 >
-                  {b.code.replace("_", " ")}
+                  All 6 Centres
                 </button>
-              ))}
+                {data.branches.map((b) => {
+                  const closedNote =
+                    b.closed_days.length > 0 ? ` • ${b.closed_days[0]} Off` : "";
+                  return (
+                    <button
+                      key={b.code}
+                      onClick={() => setBranchFilter(b.code)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition ${
+                        branchFilter === b.code
+                          ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
+                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {b.code.replace("_", " ")}
+                      <span className="opacity-70">{closedNote}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                onClick={() => setShowBranchSchedules((s) => !s)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F4C5C] hover:underline cursor-pointer shrink-0"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                {showBranchSchedules ? "Hide" : "Centre Rules"}
+                {showBranchSchedules ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
             </div>
 
-            {/* Branch Schedule Strip */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {data.branches
-                .filter((b) => branchFilter === "ALL" || b.code === branchFilter)
-                .map((b) => (
+            {showBranchSchedules && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                {data.branches.map((b) => (
                   <div
                     key={b.code}
-                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px]"
+                    className="p-2.5 rounded-lg bg-white border border-slate-200 text-[11px]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-slate-800 flex items-center gap-1">
-                        <Building2 className="w-3.5 h-3.5 text-[#0F4C5C]" />
-                        {b.name}
-                      </span>
+                      <span className="font-semibold text-slate-800">{b.name}</span>
                       {b.closed_days.length > 0 && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold shrink-0">
                           Closed: {b.closed_days.join(", ")}
@@ -197,32 +255,38 @@ export default function StaffDashboard({
                     <div className="text-slate-500 mt-0.5">{b.timings}</div>
                   </div>
                 ))}
-            </div>
+              </div>
+            )}
 
-            {/* Appointments List */}
-            <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+            {/* Appointments List (Immediately Above the Fold) */}
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
               {filteredAppointments.map((a) => (
-                <div key={a.id} className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-slate-900">{a.patient_name}</span>
-                      <span className="text-[10px] font-mono text-slate-500">{a.patient_code}</span>
-                      <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[#0F4C5C] text-[10px] font-semibold">
+                <div
+                  key={a.id}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-slate-50/70 transition"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-slate-900 text-sm">{a.patient_name}</span>
+                      <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                        {a.patient_code}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[#0F4C5C] border border-teal-200 text-[10px] font-semibold">
                         {a.branch_code.replace("_", " ")}
                       </span>
                     </div>
-                    <div className="text-slate-600 mt-0.5">
-                      {a.procedure} • <span className="font-medium">{a.doctor_name}</span>
+                    <div className="text-slate-700 font-medium">
+                      {a.procedure} • <span className="text-slate-500">{a.doctor_name}</span>
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-slate-500">
                       Pre-Op: {a.pre_op_instructions}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="font-semibold text-slate-800">
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-slate-900">
                       {a.scheduled_day}, {a.scheduled_slot}
                     </div>
-                    <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-semibold">
+                    <span className="inline-block mt-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
                       {a.status}
                     </span>
                   </div>
@@ -240,20 +304,22 @@ export default function StaffDashboard({
               return (
                 <div
                   key={c.id}
-                  className="p-3.5 rounded-xl border border-slate-200 bg-white hover:border-teal-300 transition space-y-2.5"
+                  className="p-4 rounded-xl border border-slate-200 bg-white hover:border-teal-300 shadow-2xs transition space-y-3"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-slate-900 text-sm">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-slate-900 text-sm">
                           {c.patient_name}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-500">
+                        <span className="text-[11px] font-mono text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
                           {c.claim_ref}
                         </span>
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            c.status === "CLAIM_SETTLED" || c.status === "PRE_AUTH_APPROVED" || c.status === "APPROVED"
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            c.status === "CLAIM_SETTLED" ||
+                            c.status === "PRE_AUTH_APPROVED" ||
+                            c.status === "APPROVED"
                               ? "bg-emerald-100 text-emerald-800"
                               : c.status === "FORWARDED_TO_INSURER"
                               ? "bg-teal-100 text-[#0F4C5C]"
@@ -267,12 +333,11 @@ export default function StaffDashboard({
                           {c.status}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 mt-0.5">
+                      <div className="text-xs text-slate-600 mt-1">
                         {c.procedure_type} ({c.lens_tier}) • {c.insurer_name} ({c.policy_number_masked})
                       </div>
                     </div>
 
-                    {/* IRDAI SLA Badge */}
                     <div
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold ${
                         c.sla.alert
@@ -285,14 +350,19 @@ export default function StaffDashboard({
                     </div>
                   </div>
 
-                  {/* Readiness Bar & Financials */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  {/* 4-Step Pipeline Progress */}
+                  <ClaimPipelineStepper status={c.status} />
+
+                  {/* Readiness & Financials */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center bg-slate-50/80 p-2.5 rounded-lg border border-slate-100">
                     <div>
                       <div className="flex justify-between text-[11px] mb-1">
                         <span className="text-slate-600 font-medium">Document Readiness</span>
-                        <span className="font-bold text-slate-800">{c.readiness_score_pct}%</span>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {c.readiness_score_pct}%
+                        </span>
                       </div>
-                      <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
                         <div
                           className={`h-full rounded-full ${
                             c.readiness_score_pct === 100 ? "bg-emerald-500" : "bg-amber-500"
@@ -301,10 +371,16 @@ export default function StaffDashboard({
                         />
                       </div>
                     </div>
-                    <div className="text-xs text-slate-700 sm:text-right">
-                      Insurer: <span className="font-semibold text-emerald-700">₹{c.estimated_insurer_share_inr.toLocaleString("en-IN")}</span>
+                    <div className="text-xs text-slate-700 sm:text-right tabular-nums">
+                      Insurer:{" "}
+                      <span className="font-bold text-emerald-700">
+                        ₹{c.estimated_insurer_share_inr.toLocaleString("en-IN")}
+                      </span>
                       {" • "}
-                      Patient OOP: <span className="font-semibold text-slate-900">₹{c.estimated_patient_oop_inr.toLocaleString("en-IN")}</span>
+                      OOP:{" "}
+                      <span className="font-bold text-slate-900">
+                        ₹{c.estimated_patient_oop_inr.toLocaleString("en-IN")}
+                      </span>
                     </div>
                   </div>
 
@@ -313,7 +389,7 @@ export default function StaffDashboard({
                       {missingDocs.map((md) => (
                         <span
                           key={md.id}
-                          className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold"
+                          className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-semibold"
                         >
                           Missing: {md.doc_type}
                         </span>
@@ -326,16 +402,16 @@ export default function StaffDashboard({
                       href={getFullApiUrl(c.dossier_url)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Download Dossier PDF
                     </a>
                     <button
                       onClick={() => setReviewClaim(c)}
-                      className="px-3 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-semibold cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#0A3642] text-white text-xs font-semibold cursor-pointer shadow-2xs"
                     >
-                      Review & Approve (HITL)
+                      Review & Forward Autofill (HITL)
                     </button>
                   </div>
                 </div>
@@ -353,7 +429,7 @@ export default function StaffDashboard({
                 <button
                   key={p.id}
                   onClick={() => onSelectPatient(p.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium border cursor-pointer ${
+                  className={`px-3 py-1 rounded-full text-xs font-semibold border cursor-pointer transition ${
                     selectedPatient.id === p.id
                       ? "bg-[#0F4C5C] text-white border-[#0F4C5C]"
                       : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
@@ -428,7 +504,7 @@ export default function StaffDashboard({
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        On-Call MD Assigned
+                        On-Call MD Assigned (WhatsApp Pushed)
                       </span>
                     )}
                   </div>

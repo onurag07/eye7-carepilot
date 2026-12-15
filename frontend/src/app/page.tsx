@@ -22,7 +22,7 @@ const WELCOME_MSG: ChatBubble = {
   text:
     "Namaste! Main **Eye7 CarePilot** hoon.\n" +
     "Aap mujhse Delhi-NCR ke 6 Eye7 centres par appointment book kar sakte hain, LASIK/Cataract insurance eligibility check kar sakte hain, ya post-op care ke baare mein pooch sakte hain.\n\n" +
-    "Tip: Type 'Hi' for guided multi-turn triage, or click any **90s Pitch Trigger** above!",
+    "• Type **Hi** for guided multi-turn triage, or tap any **90s Pitch Trigger** above.",
   timestamp: nowTime(),
   quickReplies: [
     "Book LASIK Appointment",
@@ -67,22 +67,19 @@ export default function HomePage() {
     }
   }, []);
 
-  const loadDashboard = useCallback(
-    async (triggerPulse = false) => {
-      try {
-        const summary = await fetchDashboardSummary();
-        setDashboard(summary);
-        setSelectedPatientId((prev) => prev ?? (summary.patients[0]?.id ?? null));
-        if (triggerPulse) {
-          setPulseSync(true);
-          setTimeout(() => setPulseSync(false), 1200);
-        }
-      } catch (err) {
-        console.error("Failed to fetch dashboard:", err);
+  const loadDashboard = useCallback(async (triggerPulse = false) => {
+    try {
+      const summary = await fetchDashboardSummary();
+      setDashboard(summary);
+      setSelectedPatientId((prev) => prev ?? (summary.patients[0]?.id ?? null));
+      if (triggerPulse) {
+        setPulseSync(true);
+        setTimeout(() => setPulseSync(false), 1200);
       }
-    },
-    []
-  );
+    } catch (err) {
+      console.error("Failed to fetch dashboard:", err);
+    }
+  }, []);
 
   useEffect(() => {
     loadDashboard(false);
@@ -218,7 +215,7 @@ export default function HomePage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-100">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100">
       <TopPitchBar
         kpis={dashboard?.kpis}
         activeScenarioId={activeScenarioId}
@@ -229,9 +226,9 @@ export default function HomePage() {
         }
       />
 
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+      <main className="flex-1 min-h-0 max-w-[1640px] w-full mx-auto p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
         {/* Left Pane (~42% width -> 5 cols) */}
-        <div className="lg:col-span-5">
+        <div className="lg:col-span-5 min-h-0 flex flex-col">
           <WhatsAppSim
             patients={dashboard?.patients || []}
             selectedPatientId={selectedPatientId}
@@ -246,7 +243,7 @@ export default function HomePage() {
         </div>
 
         {/* Right Pane (~58% width -> 7 cols) */}
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-7 min-h-0 flex flex-col">
           <StaffDashboard
             data={dashboard}
             activeTab={activeTab}

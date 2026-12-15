@@ -74,53 +74,53 @@ export default function TopPitchBar({
   onToggleRole,
 }: TopPitchBarProps) {
   return (
-    <header className="bg-[#0F172A] text-white border-b border-slate-800 shadow-sm">
-      <div className="max-w-[1600px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Branding + Demo Sandbox Pill */}
+    <header className="bg-gradient-to-r from-[#0B1424] via-[#0F172A] to-[#0B2230] text-white border-b border-slate-800 shadow-md shrink-0">
+      <div className="max-w-[1640px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        {/* Left: Executive Brand Identity */}
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#0F4C5C] border border-teal-400/30 flex items-center justify-center shadow-inner">
-            <Eye className="w-5 h-5 text-teal-200" />
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F4C5C] to-[#166D82] border border-teal-400/30 flex items-center justify-center shadow-sm">
+            <Eye className="w-5 h-5 text-teal-100" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold tracking-tight text-base text-white">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="font-bold tracking-tight text-base text-white">
                 Eye7 CarePilot
               </span>
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-teal-900/80 text-teal-200 border border-teal-600/40">
-                <ShieldCheck className="w-3 h-3" />
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-teal-950/90 text-teal-200 border border-teal-500/30">
+                <ShieldCheck className="w-3 h-3 text-teal-300" />
                 Demo Sandbox — Synthetic Patient Data
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">
-              Delhi-NCR 6-Centre Ophthalmology Triage • IRDAI TPA Co-Pilot
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Delhi-NCR 6-Centre Ophthalmology Triage • IRDAI Deterministic TPA Co-Pilot
             </p>
           </div>
         </div>
 
-        {/* Center: Live Metrics Strip */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800/90 border border-slate-700 text-xs">
+        {/* Center: Clean Tabular KPI Strip */}
+        <div className="flex items-center gap-2 flex-wrap tabular-nums">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
             <Activity className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="text-slate-400">Response:</span>
+            <span className="text-slate-400">Avg SLA:</span>
             <span className="font-semibold text-emerald-300">
-              {kpis?.avg_response_time || "<3s vs 12h Web Form"}
+              {kpis?.avg_response_time || "<3s vs 12h"}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800/90 border border-slate-700 text-xs">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
             <CalendarCheck className="w-3.5 h-3.5 text-teal-300" />
-            <span className="text-slate-400">Appointments:</span>
-            <span className="font-semibold text-white">{kpis?.active_appointments ?? 0}</span>
+            <span className="text-slate-400">Slots:</span>
+            <span className="font-bold text-white">{kpis?.active_appointments ?? 0}</span>
           </div>
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800/90 border border-slate-700 text-xs">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
             <FileCheck2 className="w-3.5 h-3.5 text-amber-300" />
-            <span className="text-slate-400">Pending TPA:</span>
-            <span className="font-semibold text-amber-300">{kpis?.pending_tpa_reviews ?? 0}</span>
+            <span className="text-slate-400">TPA Queue:</span>
+            <span className="font-bold text-amber-300">{kpis?.pending_tpa_reviews ?? 0}</span>
           </div>
           <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs ${
               (kpis?.clinical_alerts ?? 0) > 0
-                ? "bg-rose-950/90 border-rose-600/60 text-rose-200 animate-pulse"
-                : "bg-slate-800/90 border-slate-700 text-slate-300"
+                ? "bg-rose-950 border-rose-500/70 text-rose-100 animate-pulse"
+                : "bg-slate-800/75 border-slate-700/80 text-slate-300"
             }`}
           >
             <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
@@ -132,19 +132,19 @@ export default function TopPitchBar({
         {/* Right: Role Toggle */}
         <button
           onClick={onToggleRole}
-          className="text-xs px-3 py-1.5 rounded-md bg-[#0F4C5C] hover:bg-[#136073] border border-teal-500/40 text-teal-50 font-medium transition cursor-pointer"
+          className="text-xs px-3.5 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#146276] border border-teal-400/30 text-teal-50 font-semibold transition cursor-pointer shadow-xs"
           title="Switch Staff View Role"
         >
-          View: {staffRole}
+          Role: {staffRole}
         </button>
       </div>
 
-      {/* Sub-bar: 4 One-Click Pitch Scenario Triggers */}
-      <div className="bg-slate-900/95 border-t border-slate-800/80">
-        <div className="max-w-[1600px] mx-auto px-4 py-1.5 flex items-center gap-2 overflow-x-auto">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-teal-300 shrink-0 mr-1">
+      {/* Sub-bar: 90s Pitch Triggers */}
+      <div className="bg-slate-900/90 border-t border-slate-800/80">
+        <div className="max-w-[1640px] mx-auto px-4 py-1.5 flex items-center gap-2 overflow-x-auto">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-teal-300 shrink-0 mr-1">
             <Sparkles className="w-3.5 h-3.5" />
-            90s Pitch Triggers:
+            Pitch Scenarios:
           </span>
           {PITCH_SCENARIOS.map((sc) => {
             const isActive = activeScenarioId === sc.id;
@@ -155,7 +155,7 @@ export default function TopPitchBar({
                 className={`shrink-0 text-xs px-3 py-1 rounded-full font-medium transition cursor-pointer border ${
                   isActive
                     ? "bg-teal-600 text-white border-teal-400 shadow-sm"
-                    : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
+                    : "bg-slate-800/90 hover:bg-slate-700 text-slate-200 border-slate-700/90"
                 }`}
               >
                 {sc.label}
