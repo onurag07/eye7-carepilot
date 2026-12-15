@@ -1,21 +1,22 @@
-"""LangGraph routing, clinical red-flag escalation, Sunday branch rule & HITL pause/resume tests."""
+"""LangGraph multi-turn slot-filling, clinical red-flag escalation, HITL autofill & WhatsApp push tests."""
 
 from __future__ import annotations
 
 import os
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-# Use isolated SQLite DB for fast unit tests when Postgres isn't targeted
 os.environ.setdefault("DATABASE_URL", "sqlite:///./test_carepilot.db")
 
 from app.db import database as db_mod
-from app.db.models import Base, Claim, Escalation, Patient
+from app.db.models import Base, ChatMessage, Claim, Escalation, Patient
 from app.db.seed import seed_database
 from app.graph import nodes as nodes_mod
 from app.graph import workflow as wf_mod
+from app.main import app
 from app.services.pdf_dossier import generate_claim_dossier_pdf
 
 
@@ -30,15 +31,77 @@ def isolated_test_db(tmp_path, monkeypatch):
     monkeypatch.setattr(db_mod, "SessionLocal", TestingSession)
     monkeypatch.setattr(nodes_mod, "SessionLocal", TestingSession)
 
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[db_mod.get_db] = override_get_db
     db = TestingSession()
     try:
         seed_database(db)
     finally:
         db.close()
 
-    # Use in-memory checkpointer for unit tests
     wf_mod._compiled_graph = wf_mod.build_workflow(use_memory_checkpointer=True)
     yield TestingSession
+    app.dependency_overrides.clear()
+
+
+def test_greeting_and_multi_turn_missing_info_booking(isolated_test_db):
+    Session = isolated_test_db
+    db = Session()
+    aarav = db.query(Patient).filter(Patient.name == "Aarav Mehta").first()
+    db.close()
+
+    # Turn 1: Greeting does NOT auto-book
+    g = wf_mod.run_carepilot_turn(
+        {
+            "thread_id": "multi_turn_1",
+            "patient_id": aarav.id,
+            "sender_phone": aarav.phone,
+            "channel": "web_sim",
+            "user_text": "Hi",
+            "dpdp_consent": True,
+        },
+        thread_id="multi_turn_1",
+    )
+    assert g["route"] == "greeting"
+    assert g.get("appointment_id") is None
+
+    # Turn 2: Partial request asks for missing day & branch
+    partial = wf_mod.run_carepilot_turn(
+        {
+            "thread_id": "multi_turn_1",
+            "patient_id": aarav.id,
+            "sender_phone": aarav.phone,
+            "channel": "web_sim",
+            "user_text": "I want to book a LASIK checkup",
+            "dpdp_consent": True,
+        },
+        thread_id="multi_turn_1",
+    )
+    assert partial["route"] == "triage_booking"
+    assert partial.get("appointment_id") is None
+    assert "missing details" in partial["reply_text"].lower()
+
+    # Turn 3: Providing missing day + branch books slot AND asks about health insurance
+    complete = wf_mod.run_carepilot_turn(
+        {
+            "thread_id": "multi_turn_1",
+            "patient_id": aarav.id,
+            "sender_phone": aarav.phone,
+            "channel": "web_sim",
+            "user_text": "Sunday at Indirapuram",
+            "dpdp_consent": True,
+        },
+        thread_id="multi_turn_1",
+    )
+    assert complete["appointment_id"] is not None
+    assert "Indirapuram" in complete["reply_text"]
+    assert "Health Insurance" in complete["reply_text"]
 
 
 def test_clinical_red_flag_bypasses_booking_and_creates_escalation(isolated_test_db):
@@ -92,6 +155,42 @@ def test_sunday_booking_routes_to_indirapuram_never_preet_vihar(isolated_test_db
     assert res["route"] == "triage_booking"
     assert "Indirapuram" in res["reply_text"]
     assert res["appointment_id"] is not None
+
+
+def test_insurance_claim_hitl_autofill_forward_and_whatsapp_push(isolated_test_db):
+    Session = isolated_test_db
+    db = Session()
+    aarav = db.query(Patient).filter(Patient.name == "Aarav Mehta").first()
+    claim = db.query(Claim).filter(Claim.patient_id == aarav.id).first()
+    db.close()
+
+    client = TestClient(app)
+    fwd = client.post(
+        f"/api/claims/{claim.id}/hitl",
+        json={
+            "decision": "FORWARD_TO_INSURER",
+            "insurer_portal": "STAR_HEALTH",
+            "tpa_notes": "Verified & forwarded autofill.",
+        },
+    )
+    assert fwd.status_code == 200
+    body = fwd.json()
+    assert body["status"] == "FORWARDED_TO_INSURER"
+    assert body["autofill_payload"]["portal_code"] == "STAR_HEALTH"
+    assert body["autofill_payload"]["form_fields"]["patient_name"] == "Aarav Mehta"
+
+    settled = client.post(
+        f"/api/claims/{claim.id}/hitl",
+        json={"decision": "CLAIM_SETTLED", "insurer_portal": "STAR_HEALTH"},
+    )
+    assert settled.status_code == 200
+    assert settled.json()["status"] == "CLAIM_SETTLED"
+
+    hist = client.get(f"/api/chat/history/{aarav.id}").json()
+    assert len(hist["messages"]) == 2
+    assert hist["messages"][0]["sender"] == "staff_push"
+    assert "auto-filled claim packet" in hist["messages"][0]["text"]
+    assert "SETTLE" in hist["messages"][1]["text"]
 
 
 def test_insurance_claim_hitl_pause_and_resume(isolated_test_db):

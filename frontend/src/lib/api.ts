@@ -1,5 +1,13 @@
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
+export interface InsurerPortalInfo {
+  code: string;
+  portal_name: string;
+  tpa_desk: string;
+  rohini_hospital_id: string;
+  settlement_sla: string;
+}
+
 export interface BranchItem {
   id: number;
   code: string;
@@ -44,6 +52,19 @@ export interface ClaimSla {
   label: string;
 }
 
+export interface AutofillPayload {
+  portal_code: string;
+  portal_name: string;
+  tpa_desk: string;
+  hospital_rohini_id: string;
+  hospital_name: string;
+  claim_ref: string;
+  form_fields: Record<string, string | number>;
+  attached_documents: string[];
+  pending_documents: string[];
+  settlement_sla: string;
+}
+
 export interface ClaimItem {
   id: number;
   claim_ref: string;
@@ -63,6 +84,8 @@ export interface ClaimItem {
   readiness_score_pct: number;
   status: string;
   tpa_notes: string;
+  insurer_portal_code?: string;
+  autofill_payload?: AutofillPayload;
   sla: ClaimSla;
   dossier_url: string;
   documents: ClaimDocItem[];
@@ -111,6 +134,7 @@ export interface DashboardSummary {
     pending_tpa_reviews: number;
     clinical_alerts: number;
   };
+  insurer_portals: InsurerPortalInfo[];
   branches: BranchItem[];
   appointments: AppointmentItem[];
   claims: ClaimItem[];
@@ -133,6 +157,24 @@ export interface ChatResponse {
   hitl_status?: string | null;
 }
 
+export interface PersistedChatMessage {
+  id: string;
+  sender: "patient" | "bot" | "staff_push";
+  channel: string;
+  text: string;
+  quickReplies?: string[];
+  dossierUrl?: string | null;
+  redFlag?: boolean;
+  attachmentLabel?: string | null;
+  timestamp: string;
+}
+
+export type HitlDecisionType =
+  | "FORWARD_TO_INSURER"
+  | "PRE_AUTH_APPROVED"
+  | "CLAIM_SETTLED"
+  | "REJECTED";
+
 export function getFullApiUrl(path: string): string {
   if (path.startsWith("http")) return path;
   return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
@@ -142,6 +184,13 @@ export async function fetchDashboardSummary(): Promise<DashboardSummary> {
   const res = await fetch(`${API_BASE}/api/dashboard/summary`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Dashboard fetch failed: ${res.status}`);
   return res.json();
+}
+
+export async function fetchChatHistory(patientId: number): Promise<PersistedChatMessage[]> {
+  const res = await fetch(`${API_BASE}/api/chat/history/${patientId}`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.messages || [];
 }
 
 export async function sendChatMessage(payload: {
@@ -173,13 +222,18 @@ export async function uploadChatDocument(formData: FormData): Promise<ChatRespon
 
 export async function submitClaimHitl(
   claimId: number,
-  decision: "APPROVED" | "REJECTED",
-  tpaNotes: string
+  decision: HitlDecisionType,
+  tpaNotes: string,
+  insurerPortal?: string
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/claims/${claimId}/hitl`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ decision, tpa_notes: tpaNotes }),
+    body: JSON.stringify({
+      decision,
+      tpa_notes: tpaNotes,
+      insurer_portal: insurerPortal,
+    }),
   });
   if (!res.ok) throw new Error(`HITL update failed: ${res.status}`);
 }

@@ -1,32 +1,61 @@
 "use client";
 
-import React, { useState } from "react";
-import { AlertCircle, CheckCircle2, Download, ShieldAlert, X } from "lucide-react";
-import { ClaimItem, getFullApiUrl, submitClaimHitl } from "@/lib/api";
+import React, { useEffect, useState } from "react";
+import {
+  AlertCircle,
+  BadgeCheck,
+  Building2,
+  CheckCircle2,
+  Download,
+  Send,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import {
+  ClaimItem,
+  getFullApiUrl,
+  HitlDecisionType,
+  InsurerPortalInfo,
+  submitClaimHitl,
+} from "@/lib/api";
 
 interface ClaimReviewModalProps {
   claim: ClaimItem | null;
+  portals: InsurerPortalInfo[];
   onClose: () => void;
   onActionComplete: () => void;
 }
 
 export default function ClaimReviewModal({
   claim,
+  portals,
   onClose,
   onActionComplete,
 }: ClaimReviewModalProps) {
   const [notes, setNotes] = useState("");
+  const [portalCode, setPortalCode] = useState("STAR_HEALTH");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (claim?.insurer_portal_code) {
+      setPortalCode(claim.insurer_portal_code);
+    }
+    setNotes("");
+  }, [claim]);
 
   if (!claim) return null;
 
-  const handleDecision = async (decision: "APPROVED" | "REJECTED") => {
+  const selectedPortal = portals.find((p) => p.code === portalCode) || portals[0];
+  const autofillFields = claim.autofill_payload?.form_fields || {};
+
+  const handleDecision = async (decision: HitlDecisionType) => {
     setSubmitting(true);
     try {
       await submitClaimHitl(
         claim.id,
         decision,
-        notes || (decision === "APPROVED" ? "Verified by Eye7 TPA Coordinator (HITL)." : "Returned for missing documents.")
+        notes || `Processed by Eye7 TPA Coordinator (${decision}) via ${selectedPortal?.portal_name || portalCode}.`,
+        portalCode
       );
       onActionComplete();
       onClose();
@@ -37,11 +66,11 @@ export default function ClaimReviewModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-3xl w-full max-h-[92vh] overflow-y-auto">
         <div className="px-5 py-4 bg-[#0F4C5C] text-white flex items-center justify-between rounded-t-xl">
           <div>
             <h3 className="font-semibold text-base">
-              TPA HITL Verification — {claim.claim_ref}
+              HITL TPA Verification & Insurer Portal Autofill — {claim.claim_ref}
             </h3>
             <p className="text-xs text-teal-100">
               {claim.patient_name} ({claim.patient_code}) • {claim.insurer_name} ({claim.policy_number_masked})
@@ -78,9 +107,47 @@ export default function ClaimReviewModal({
             </div>
           </div>
 
-          <div className="text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 text-slate-700">
-            <span className="font-semibold text-slate-900">Deterministic IRDAI Assessment: </span>
-            {claim.eligibility_summary}
+          {/* Target Insurer Portal Selector + Autofill Packet Preview */}
+          <div className="border border-teal-200 rounded-xl bg-teal-50/35 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F4C5C]">
+                <Building2 className="w-4 h-4" />
+                Target Insurer / TPA Portal for Autofill Forwarding
+              </div>
+              <select
+                value={portalCode}
+                onChange={(e) => setPortalCode(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-teal-300 bg-white text-xs font-medium text-slate-800 focus:outline-none cursor-pointer"
+              >
+                {portals.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.portal_name} ({p.tpa_desk})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {selectedPortal && (
+              <div className="text-[11px] text-slate-600 flex flex-wrap gap-3">
+                <span>
+                  <b>Hospital ROHINI ID:</b> {selectedPortal.rohini_hospital_id}
+                </span>
+                <span>
+                  <b>Settlement SLA:</b> {selectedPortal.settlement_sla}
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-white border border-slate-200 rounded-lg p-2.5 text-[11px]">
+              {Object.entries(autofillFields).map(([k, v]) => (
+                <div key={k} className="truncate">
+                  <span className="text-slate-400 uppercase text-[9px] block">
+                    {k.replace(/_/g, " ")}
+                  </span>
+                  <span className="font-semibold text-slate-800">{String(v)}</span>
+                </div>
+              ))}
+            </div>
           </div>
 
           {/* Document Checklist */}
@@ -134,41 +201,54 @@ export default function ClaimReviewModal({
             </div>
           )}
 
-          {/* HITL Notes & Actions */}
+          {/* HITL Notes & Real-Time WhatsApp Push Actions */}
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              TPA Coordinator Sign-Off Notes
+              TPA Coordinator Sign-Off Notes (included in WhatsApp update)
             </label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g., Verified Star Health pre-auth & Pentacam; approved for TPA submission."
+              placeholder="e.g., Verified policy & documents; forwarding auto-filled packet to Star Health portal."
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-            <button
-              onClick={onClose}
-              className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-            >
-              Cancel
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
             <button
               disabled={submitting}
               onClick={() => handleDecision("REJECTED")}
-              className="px-4 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer disabled:opacity-50"
+              className="px-3.5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer disabled:opacity-50"
             >
               Hold / Request Missing Docs
             </button>
-            <button
-              disabled={submitting}
-              onClick={() => handleDecision("APPROVED")}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#0F4C5C] hover:bg-[#0A3642] rounded-lg cursor-pointer disabled:opacity-50"
-            >
-              Approve & Submit to TPA (HITL)
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                disabled={submitting}
+                onClick={() => handleDecision("FORWARD_TO_INSURER")}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0F4C5C] hover:bg-[#0A3642] rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Approve & Forward Autofill to Insurer
+              </button>
+              <button
+                disabled={submitting}
+                onClick={() => handleDecision("PRE_AUTH_APPROVED")}
+                className="px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                Mark Pre-Auth Approved
+              </button>
+              <button
+                disabled={submitting}
+                onClick={() => handleDecision("CLAIM_SETTLED")}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                <BadgeCheck className="w-3.5 h-3.5" />
+                Mark Claim Settled
+              </button>
+            </div>
           </div>
         </div>
       </div>

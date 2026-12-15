@@ -1,13 +1,16 @@
 """
-Deterministic Supervisor + Clinical Red-Flag Guard + 4 Specialist Agent Nodes.
-Zero medical diagnosis; zero LLM math for insurance/clinical rules.
+Conversational Multi-Turn Supervisor + Clinical Red-Flag Guard + 4 Specialist Agent Nodes.
+- Reads conversation state & extracts missing vs. provided slots before acting.
+- Zero medical diagnosis; zero LLM math for insurance/clinical rules.
+- Generates Insurer Autofill payloads ready for Human-in-the-Loop (HITL) forwarding.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
@@ -15,7 +18,7 @@ from langgraph.types import interrupt
 from app.config import invoke_llm_with_fallback
 from app.db.database import SessionLocal
 from app.db.models import Appointment, Branch, Claim, ClaimDoc, Doctor, Escalation, Patient, StatusEvent
-from app.graph.state import CarePilotState, SupervisorRoute
+from app.graph.state import CarePilotState, TurnNLUExtraction
 from app.rules.insurance_rules import (
     MANDATORY_OPHTHALMOLOGY_DOCS,
     audit_claim_documents,
@@ -23,7 +26,8 @@ from app.rules.insurance_rules import (
     evaluate_cataract_estimate,
     evaluate_lasik_eligibility,
 )
-from app.rules.pii_guard import check_dpdp_consent, mask_pii
+from app.rules.pii_guard import check_dpdp_consent, mask_pii, mask_policy_number
+from app.services.insurer_autofill import generate_insurer_autofill_payload, resolve_portal_code
 
 RED_FLAG_PATTERNS = [
     ("severe pain", re.compile(r"severe\s*pain|bahut\s*dard|tez\s*dard|unbearable\s*pain", re.I)),
@@ -45,6 +49,24 @@ STAGE_ORDER = [
     "Reimbursement Settled",
 ]
 
+BRANCH_ALIASES = {
+    "lajpat": "LAJPAT_NAGAR",
+    "daryaganj": "DARYAGANJ",
+    "janakpuri": "JANAKPURI",
+    "preet vihar": "PREET_VIHAR",
+    "indirapuram": "INDIRAPURAM",
+    "ghaziabad": "INDIRAPURAM",
+    "shaheen bagh": "SHAHEEN_BAGH",
+}
+
+INSURER_ALIASES = [
+    ("Star Health & Allied Insurance", re.compile(r"star\s*health|\bstar\b", re.I)),
+    ("HDFC ERGO General Insurance", re.compile(r"hdfc\s*ergo|\bhdfc\b", re.I)),
+    ("ICICI Lombard", re.compile(r"icici\s*lombard|\bicici\b", re.I)),
+    ("CGHS / New India Mediclaim", re.compile(r"cghs|new\s*india|mediclaim", re.I)),
+    ("Care Health Insurance", re.compile(r"care\s*health|religare", re.I)),
+]
+
 
 def detect_clinical_red_flags(text: str) -> List[str]:
     """Deterministic Clinical Red-Flag Guard (English + Hinglish)."""
@@ -55,56 +77,194 @@ def detect_clinical_red_flags(text: str) -> List[str]:
     return hits
 
 
-def _detect_day_of_week(text: str) -> str:
-    lower = text.lower()
+def _extract_deterministic_slots(text: str, existing_slots: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract structured appointment & insurance slots deterministically from English/Hinglish text."""
+    lower = (text or "").lower().strip()
+    extracted: Dict[str, Any] = {}
+
+    # Procedure detection
+    if any(k in lower for k in ["lasik", "specs", "chashma", "contoura", "silk", "pentacam", "innoveyes", "myopia"]):
+        extracted["procedure"] = "LASIK"
+    elif any(k in lower for k in ["cataract", "motiyabind", "iol", "lensx", "multifocal", "monofocal", "toric"]):
+        extracted["procedure"] = "CATARACT"
+    elif any(k in lower for k in ["retina", "diabetic"]):
+        extracted["procedure"] = "RETINA"
+    elif any(k in lower for k in ["general", "checkup", "eye test", "consultation"]):
+        extracted["procedure"] = "GENERAL"
+
+    # Lens tier
+    if "multifocal" in lower or "trifocal" in lower:
+        extracted["lens_tier"] = "PREMIUM_MULTIFOCAL"
+    elif "toric" in lower:
+        extracted["lens_tier"] = "TORIC"
+    elif "monofocal" in lower:
+        extracted["lens_tier"] = "STANDARD_MONOFOCAL"
+
+    # Day of week
     for day_key, label in [
         ("sunday", "Sunday"),
         ("ravivar", "Sunday"),
-        ("sun", "Sunday"),
+        ("monday", "Monday"),
+        ("tuesday", "Tuesday"),
+        ("wednesday", "Wednesday"),
+        ("thursday", "Thursday"),
         ("friday", "Friday"),
         ("shukrawar", "Friday"),
         ("saturday", "Saturday"),
-        ("monday", "Monday"),
+        ("tomorrow", "Saturday"),
+        ("kal", "Saturday"),
     ]:
         if re.search(rf"\b{day_key}\b", lower):
-            return label
-    return "Saturday"
+            extracted["preferred_day"] = label
+            break
+
+    # Time slot preference
+    time_match = re.search(r"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b", lower, re.I)
+    if time_match:
+        extracted["preferred_slot"] = time_match.group(1).upper()
+    elif "morning" in lower or "subah" in lower:
+        extracted["preferred_slot"] = "10:00 AM"
+    elif "evening" in lower or "shaam" in lower:
+        extracted["preferred_slot"] = "4:30 PM"
+    elif "afternoon" in lower or "dopahar" in lower:
+        extracted["preferred_slot"] = "1:00 PM"
+
+    # Branch detection (only lock explicit branch if user isn't comparing two branches with "ya"/"or")
+    mentioned_branches = [code for alias, code in BRANCH_ALIASES.items() if alias in lower]
+    if len(mentioned_branches) == 1:
+        extracted["preferred_branch"] = mentioned_branches[0]
+    elif len(mentioned_branches) > 1:
+        extracted["compared_branches"] = mentioned_branches
+
+    # Patient Name introduction
+    name_match = re.search(r"(?:my name is|i am|i'm|this is|naam)\s+([A-Za-z][A-Za-z\s]{1,30}?)(?:\s+(?:and|aur|for|hai|,|\.|$))", text, re.I)
+    if name_match:
+        candidate = name_match.group(1).strip().title()
+        if candidate.lower() not in {"interested", "looking", "calling", "here", "aarav", "book"}:
+            extracted["patient_name"] = candidate
+
+    # Power in dioptres
+    pwr_match = re.search(r"([+-]?\d{1,2}(?:\.\d{1,2})?)\s*d\b", lower)
+    if pwr_match:
+        extracted["eye_power_dioptres"] = abs(float(pwr_match.group(1)))
+
+    # Health policy ownership
+    if any(k in lower for k in ["no policy", "no insurance", "nahi hai", "self pay", "self-pay", "without insurance"]):
+        extracted["has_health_policy"] = False
+    elif any(k in lower for k in ["yes i have", "haan policy", "have insurance", "have health", "i have star", "i have hdfc", "policy hai"]):
+        extracted["has_health_policy"] = True
+
+    # Insurer name
+    for label, pat in INSURER_ALIASES:
+        if pat.search(text):
+            extracted["insurer_name"] = label
+            extracted["has_health_policy"] = True
+            break
+
+    # Policy number
+    pol_match = re.search(r"(?:policy\s*(?:no|number|#)?\s*[:\-]?\s*)([A-Z0-9/-]{5,20})", text, re.I)
+    if pol_match:
+        extracted["policy_number"] = pol_match.group(1).strip()
+
+    # Policy duration in years or inception date
+    date_match = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", text)
+    if date_match:
+        extracted["policy_inception_date"] = date_match.group(1)
+    else:
+        yrs_match = re.search(r"(\d{1,2})\s*(?:yr|yrs|year|years|saal)", lower)
+        if yrs_match:
+            yrs = int(yrs_match.group(1))
+            extracted["policy_inception_date"] = (date.today() - timedelta(days=365 * yrs)).isoformat()
+
+    # Merge with existing slots
+    merged = dict(existing_slots or {})
+    merged.update({k: v for k, v in extracted.items() if v is not None})
+    return merged
 
 
-def _pick_branch(db, text: str, day_label: str) -> Branch:
-    lower = text.lower()
+def _resolve_open_branch(db, slots: Dict[str, Any]) -> Tuple[Optional[Branch], Optional[str]]:
+    """
+    Pick an open Eye7 branch respecting closed_days (Preet Vihar closed Sun, Shaheen Bagh closed Fri).
+    Returns (branch, note_message).
+    """
     branches: List[Branch] = db.query(Branch).all()
-    day_abbr = day_label[:3]
+    day_label = slots.get("preferred_day")
+    day_abbr = day_label[:3] if day_label else None
+    requested_code = slots.get("preferred_branch")
+    compared = slots.get("compared_branches") or []
+    proc = (slots.get("procedure") or "LASIK").upper()
 
-    # Explicit branch mention check (respecting closed_days!)
-    for b in branches:
-        if b.code.lower().replace("_", " ") in lower or b.name.lower().split("—")[-1].strip().split("(")[0].strip().lower() in lower:
-            if day_abbr not in (b.closed_days or []):
-                return b
+    if requested_code:
+        b = next((br for br in branches if br.code == requested_code), None)
+        if b:
+            if day_abbr and day_abbr in (b.closed_days or []):
+                open_alts = [br for br in branches if day_abbr not in (br.closed_days or [])]
+                alt = next((br for br in open_alts if br.code == "INDIRAPURAM"), open_alts[0])
+                return alt, (
+                    f"Note: **{b.name}** is closed on **{day_label}** ({b.timings}), "
+                    f"so we checked our {day_label}-open centre **{alt.name}**."
+                )
+            return b, None
 
-    # Day-of-week & specialty routing
-    open_branches = [b for b in branches if day_abbr not in (b.closed_days or [])]
+    if compared and day_abbr:
+        open_from_compared = [
+            br for br in branches if br.code in compared and day_abbr not in (br.closed_days or [])
+        ]
+        closed_from_compared = [
+            br for br in branches if br.code in compared and day_abbr in (br.closed_days or [])
+        ]
+        if open_from_compared:
+            chosen = open_from_compared[0]
+            closed_note = (
+                f" (Note: {closed_from_compared[0].code.replace('_', ' ').title()} {day_label} ko band rehta hai, isliye **{chosen.code.replace('_', ' ').title()}** open hai.)"
+                if closed_from_compared
+                else ""
+            )
+            return chosen, closed_note
+
     if day_label == "Sunday":
-        for preferred in ("INDIRAPURAM", "SHAHEEN_BAGH"):
-            for b in open_branches:
-                if b.code == preferred:
-                    if "lasik" in lower or "specs" in lower or "pentacam" in lower:
-                        if b.code == "INDIRAPURAM":
-                            return b
-                    else:
-                        return b
-    for b in open_branches:
-        if b.code == "LAJPAT_NAGAR":
-            return b
-    return open_branches[0] if open_branches else branches[0]
+        open_sun = [br for br in branches if "Sun" not in (br.closed_days or [])]
+        if proc == "LASIK":
+            ind = next((br for br in open_sun if br.code == "INDIRAPURAM"), open_sun[0])
+            return ind, " (Sunday ko Indirapuram centre LASIK & Pentacam ke liye open hai — Preet Vihar Sunday closed rehta hai.)"
+        return open_sun[0], None
+
+    if day_label == "Friday":
+        open_fri = [br for br in branches if "Fri" not in (br.closed_days or [])]
+        laj = next((br for br in open_fri if br.code == "LAJPAT_NAGAR"), open_fri[0])
+        return laj, None
+
+    return next((br for br in branches if br.code == "LAJPAT_NAGAR"), branches[0]), None
+
+
+def _polish_with_llm(user_text: str, draft_reply: str) -> str:
+    """Use Gemini -> Groq -> OpenRouter to make the reply natural if live keys exist; else return draft_reply."""
+    safe_user = mask_pii(user_text)
+    resp = invoke_llm_with_fallback(
+        [
+            SystemMessage(
+                content=(
+                    "You are Eye7 CarePilot, an empathetic WhatsApp care coordinator for Eye7 Eye Hospitals (Delhi-NCR). "
+                    "Rewrite the draft reply to sound natural and directly responsive to the patient's message in Hinglish/English, "
+                    "WITHOUT changing any numbers, INR amounts, branch names, phone numbers, URLs, or IRDAI disclaimers."
+                )
+            ),
+            HumanMessage(content=f"Patient message: {safe_user}\n\nDraft response to polish:\n{draft_reply}"),
+        ],
+        fast=True,
+    )
+    if resp is None:
+        return draft_reply
+    content = getattr(resp, "content", "")
+    return content.strip() if content and len(content.strip()) > 15 else draft_reply
 
 
 def supervisor_node(state: CarePilotState) -> Dict[str, Any]:
     """
-    Deterministic Supervisor Node:
+    Multi-Turn Supervisor:
     1. Clinical Red-Flag Guard (Highest Priority, zero LLM).
-    2. Keyword/Attachment routing.
-    3. Fast LLM fallback only for ambiguous Hinglish queries.
+    2. Extract & merge slots from message + optional LLM NLU.
+    3. Route to greeting, triage_booking, insurance_claim, or patient_status.
     """
     text = state.get("user_text", "")
     red_flags = detect_clinical_red_flags(text)
@@ -115,7 +275,57 @@ def supervisor_node(state: CarePilotState) -> Dict[str, Any]:
             "red_flag_terms": red_flags,
         }
 
-    lower = text.lower()
+    existing_slots = dict(state.get("slots") or {})
+    slots = _extract_deterministic_slots(text, existing_slots)
+
+    # Optional live LLM structured NLU enrichment when live API keys are present
+    llm_nlu = invoke_llm_with_fallback(
+        [
+            SystemMessage(
+                content=(
+                    "Extract Eye7 ophthalmology appointment/insurance slots from the patient message. "
+                    "Only populate fields clearly stated by the patient."
+                )
+            ),
+            HumanMessage(content=mask_pii(text)),
+        ],
+        fast=True,
+        structured_schema=TurnNLUExtraction,
+    )
+    if isinstance(llm_nlu, TurnNLUExtraction):
+        for field in (
+            "procedure",
+            "preferred_day",
+            "preferred_branch",
+            "preferred_slot",
+            "patient_name",
+            "has_health_policy",
+            "insurer_name",
+            "policy_number",
+            "policy_inception_date",
+            "eye_power_dioptres",
+            "lens_tier",
+        ):
+            val = getattr(llm_nlu, field, None)
+            if val is not None and field not in slots:
+                slots[field] = val
+
+    lower = text.lower().strip()
+    pending_stage = state.get("pending_stage")
+
+    # Greetings with no actionable details yet
+    is_pure_greeting = bool(
+        re.fullmatch(r"(?:hi|hello|hey|namaste|hii+|good\s*(?:morning|afternoon|evening)|help)[!.\s]*", lower)
+    )
+    if is_pure_greeting and not state.get("attachment_extracted"):
+        return {
+            "route": "greeting",
+            "slots": slots,
+            "red_flag_detected": False,
+            "red_flag_terms": [],
+        }
+
+    # If an attachment or insurance keywords or active insurance slot-filling is happening
     if state.get("attachment_extracted") or any(
         k in lower
         for k in [
@@ -133,36 +343,112 @@ def supervisor_node(state: CarePilotState) -> Dict[str, Any]:
             "7.5",
             "star health",
             "hdfc",
+            "icici",
             "cghs",
+            "care health",
             "iol",
             "dossier",
+            "no policy",
+            "no insurance",
+            "self pay",
         ]
-    ):
-        return {"route": "insurance_claim", "red_flag_detected": False, "red_flag_terms": []}
+    ) or pending_stage == "insurance_policy":
+        return {
+            "route": "insurance_claim",
+            "slots": slots,
+            "red_flag_detected": False,
+            "red_flag_terms": [],
+        }
 
     if any(k in lower for k in ["status", "stage", "kahan tak", "update", "timeline", "report ready", "track"]):
-        return {"route": "patient_status", "red_flag_detected": False, "red_flag_terms": []}
+        return {
+            "route": "patient_status",
+            "slots": slots,
+            "red_flag_detected": False,
+            "red_flag_terms": [],
+        }
 
-    if any(k in lower for k in ["book", "appointment", "slot", "sunday", "branch", "centre", "lasik", "cataract", "pentacam", "doctor"]):
-        return {"route": "triage_booking", "red_flag_detected": False, "red_flag_terms": []}
+    if (
+        pending_stage == "booking"
+        or any(
+            k in lower
+            for k in [
+                "book",
+                "appointment",
+                "slot",
+                "sunday",
+                "monday",
+                "tuesday",
+                "wednesday",
+                "thursday",
+                "friday",
+                "saturday",
+                "branch",
+                "centre",
+                "lasik",
+                "cataract",
+                "pentacam",
+                "doctor",
+                "checkup",
+                "check",
+                "consultation",
+                "lajpat",
+                "indirapuram",
+                "preet vihar",
+                "janakpuri",
+                "daryaganj",
+                "shaheen bagh",
+            ]
+        )
+        or (isinstance(llm_nlu, TurnNLUExtraction) and llm_nlu.intent == "triage_booking")
+    ):
+        return {
+            "route": "triage_booking",
+            "slots": slots,
+            "red_flag_detected": False,
+            "red_flag_terms": [],
+        }
 
-    # Ambiguous query -> fast LLM fallback (masked PII)
-    safe_text = mask_pii(text)
-    llm_route = invoke_llm_with_fallback(
-        [
-            SystemMessage(
-                content=(
-                    "Classify the Eye7 Eye Hospital patient message into one route: "
-                    "triage_booking, insurance_claim, or patient_status."
-                )
-            ),
-            HumanMessage(content=safe_text),
+    if isinstance(llm_nlu, TurnNLUExtraction) and llm_nlu.conversational_reply:
+        return {
+            "route": "greeting",
+            "slots": slots,
+            "reply_text": llm_nlu.conversational_reply,
+            "red_flag_detected": False,
+            "red_flag_terms": [],
+        }
+
+    return {
+        "route": "greeting",
+        "slots": slots,
+        "red_flag_detected": False,
+        "red_flag_terms": [],
+    }
+
+
+def greeting_node(state: CarePilotState) -> Dict[str, Any]:
+    """Respond naturally to greetings or open queries and ask what the patient needs."""
+    custom_reply = state.get("reply_text")
+    if custom_reply:
+        reply = custom_reply
+    else:
+        reply = (
+            "Namaste! Eye7 Eye Hospitals (Delhi-NCR) mein aapka swagat hai.\n"
+            "Main aapki kis tarah madad kar sakta hoon?\n\n"
+            "1. **Appointment Book Karein** (LASIK/SILK, Cataract, Retina, ya Eye Checkup)\n"
+            "2. **Health Insurance / Cashless Eligibility Check** (IRDAI ±7.5D LASIK ya Cataract Copay)\n"
+            "3. **Claim Status / Live Tracking** dekhein"
+        )
+    return {
+        "pending_stage": "none",
+        "reply_text": reply,
+        "quick_replies": [
+            "Book LASIK Appointment",
+            "Book Cataract Checkup",
+            "Check Health Insurance Claim",
         ],
-        fast=True,
-        structured_schema=SupervisorRoute,
-    )
-    chosen = llm_route.intent if isinstance(llm_route, SupervisorRoute) else "triage_booking"
-    return {"route": chosen, "red_flag_detected": False, "red_flag_terms": []}
+        "messages": [AIMessage(content=reply)],
+    }
 
 
 def clinical_escalation_node(state: CarePilotState) -> Dict[str, Any]:
@@ -206,6 +492,7 @@ def clinical_escalation_node(state: CarePilotState) -> Dict[str, Any]:
         )
         return {
             "escalation_id": esc.id,
+            "pending_stage": "none",
             "reply_text": reply,
             "quick_replies": ["Call (011) 40 40 40 70", "Nearest Eye7 Emergency"],
             "messages": [AIMessage(content=reply)],
@@ -215,25 +502,80 @@ def clinical_escalation_node(state: CarePilotState) -> Dict[str, Any]:
 
 
 def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
-    """Recommend open Eye7 branch based on day-of-week & specialty, book real DB slot."""
-    text = state.get("user_text", "")
-    lower = text.lower()
-    day_label = _detect_day_of_week(text)
+    """
+    Conversational slot-filling for appointments:
+    Checks procedure, preferred_day, preferred_branch/comparison, and patient_name.
+    Asks ONLY for missing info before booking, then prompts for health insurance policy!
+    """
+    slots = dict(state.get("slots") or {})
+    user_text = state.get("user_text", "")
 
     db = SessionLocal()
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
-        branch = _pick_branch(db, text, day_label)
-        doctor = db.query(Doctor).filter(Doctor.branch_id == branch.id).first()
 
-        if "cataract" in lower or "motiyabind" in lower:
+        # Persist patient's real name if newly provided
+        if slots.get("patient_name") and (
+            patient.name.startswith("Walk-In Patient") or patient.name.startswith("WhatsApp Patient")
+        ):
+            patient.name = slots["patient_name"]
+            db.commit()
+
+        is_generic_name = patient.name.startswith("Walk-In Patient") or patient.name.startswith("WhatsApp Patient")
+        missing_prompts: List[str] = []
+
+        if not slots.get("procedure"):
+            missing_prompts.append("• **Kaunsa checkup / procedure** chahiye? (LASIK/Specs Removal, Cataract, ya General Checkup)")
+        if not slots.get("preferred_day"):
+            missing_prompts.append("• **Kaunsa din** suit karega? (Mon–Sat, ya Sunday ke liye Indirapuram/Shaheen Bagh)")
+        if not slots.get("preferred_branch") and not slots.get("compared_branches"):
+            missing_prompts.append("• **Kaunsa Eye7 centre** prefer karenge? (Lajpat Nagar, Indirapuram, Janakpuri, Preet Vihar, Daryaganj, Shaheen Bagh)")
+        if is_generic_name and not slots.get("patient_name"):
+            missing_prompts.append("• **Patient ka poora naam** kya hai?")
+
+        if missing_prompts:
+            draft = (
+                "Zaroor! Main aapka Eye7 appointment book kar deta hoon. Kripya bas yeh missing details bata dijiye:\n\n"
+                + "\n".join(missing_prompts)
+            )
+            reply = _polish_with_llm(user_text, draft)
+            quick = []
+            if not slots.get("procedure"):
+                quick = ["LASIK / Specs Removal", "Cataract Consultation", "General Eye Checkup"]
+            elif not slots.get("preferred_day"):
+                quick = ["Sunday (Indirapuram)", "Saturday (Lajpat Nagar)", "Monday (Janakpuri)"]
+            else:
+                quick = ["Lajpat Nagar", "Indirapuram (Open Sun)", "Janakpuri"]
+            return {
+                "slots": slots,
+                "pending_stage": "booking",
+                "reply_text": reply,
+                "quick_replies": quick,
+                "messages": [AIMessage(content=reply)],
+            }
+
+        # All required booking info collected -> check branch schedule rules & book!
+        branch, schedule_note = _resolve_open_branch(db, slots)
+        day_label = slots.get("preferred_day", "Saturday")
+        doctor = db.query(Doctor).filter(Doctor.branch_id == branch.id).first()
+        proc_code = (slots.get("procedure") or "LASIK").upper()
+
+        if proc_code == "CATARACT":
             proc = "AI-LenSx Cataract Evaluation"
             pre_op = "Bring existing glasses/medical records; allow 90 mins for A-Scan & dilation."
+        elif proc_code == "RETINA":
+            proc = "Vitreo-Retina Specialist Evaluation"
+            pre_op = "Do not drive after pupil dilation; bring prior OCT/angiography reports if any."
+        elif proc_code == "GENERAL":
+            proc = "Comprehensive Ophthalmology Consultation"
+            pre_op = "Carry current spectacles and any ongoing eye drop bottles."
         else:
             proc = "Pentacam & Specs Removal (LASIK/SILK/Contoura) Workup"
             pre_op = "Stop soft contact lenses 5–7 days before Pentacam; do not drive after pupil dilation."
 
-        slot = (doctor.available_slots[0] if doctor and doctor.available_slots else "10:30 AM")
+        slot_time = slots.get("preferred_slot") or (
+            doctor.available_slots[0] if doctor and doctor.available_slots else "10:30 AM"
+        )
 
         appt = Appointment(
             patient_id=patient.id,
@@ -241,7 +583,7 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
             doctor_id=doctor.id if doctor else None,
             procedure=proc,
             scheduled_day=day_label,
-            scheduled_slot=slot,
+            scheduled_slot=slot_time,
             status="Scheduled",
             pre_op_instructions=pre_op,
         )
@@ -254,28 +596,34 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
                 patient_id=patient.id,
                 stage="Pre-Op Workup",
                 title=f"Slot Booked: {branch.code.replace('_', ' ').title()}",
-                detail=f"{proc} with {doctor.name if doctor else 'Eye7 Specialist'} ({day_label} {slot}).",
+                detail=f"{proc} with {doctor.name if doctor else 'Eye7 Specialist'} ({day_label} {slot_time}).",
                 actor="Triage & Booking Agent",
             )
         )
         db.commit()
 
-        sunday_note = (
-            " (Note: Preet Vihar Sunday ko band rehta hai, isliye aapko Sunday-open centre assign kiya gaya hai.)"
-            if day_label == "Sunday"
-            else ""
-        )
-        reply = (
-            f"Aapka **{proc}** slot confirm ho gaya hai!{sunday_note}\n\n"
+        note_text = schedule_note or ""
+        draft = (
+            f"Aapka **{proc}** slot confirm ho gaya hai!{note_text}\n\n"
+            f"• **Patient:** {patient.name}\n"
             f"• **Centre:** {branch.name}\n"
             f"• **Doctor:** {doctor.name if doctor else 'Senior Consultant'}\n"
-            f"• **Day & Slot:** {day_label}, {slot}\n"
-            f"• **Pre-Op Instructions:** {pre_op}"
+            f"• **Day & Slot:** {day_label}, {slot_time}\n"
+            f"• **Pre-Op Instructions:** {pre_op}\n\n"
+            "**Agla Step (Insurance Check):** Kya aapke paas koi **Health Insurance / Mediclaim Policy** (Star Health, HDFC ERGO, ICICI, CGHS, Care) hai? "
+            "Agar haan, toh insurer ka naam aur power/lens detail batayein — main cashless/reimbursement claim check karke TPA desk ko forward kar sakta hoon."
         )
+        reply = _polish_with_llm(user_text, draft)
         return {
+            "slots": slots,
+            "pending_stage": "insurance_policy",
             "appointment_id": appt.id,
             "reply_text": reply,
-            "quick_replies": ["Check Insurance Eligibility", "View My 7-Stage Status", "Reschedule Slot"],
+            "quick_replies": [
+                "Yes, I have Health Policy",
+                "No Policy (Show 0% EMI)",
+                "View My 7-Stage Status",
+            ],
             "messages": [AIMessage(content=reply)],
         }
     finally:
@@ -284,19 +632,24 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
 
 def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
     """
-    DPDP consent -> OCR extraction -> deterministic insurance_rules.py -> Claim in DB -> HITL pause.
+    Conversational Insurance Slot-Filling -> DPDP Consent -> OCR -> Deterministic Rules ->
+    Autofill Payload Generation -> Claim Raise -> HITL Gate.
     """
     text = state.get("user_text", "")
     lower = text.lower()
     extracted = state.get("attachment_extracted") or {}
+    slots = dict(state.get("slots") or {})
 
     db = SessionLocal()
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
         consent_ok = bool(state.get("dpdp_consent") or patient.dpdp_consent)
+
         if state.get("attachment_name") and not consent_ok:
             _, msg = check_dpdp_consent(False)
             return {
+                "slots": slots,
+                "pending_stage": "insurance_policy",
                 "reply_text": msg,
                 "quick_replies": ["I Consent (DPDP Act)", "Ask Without Uploading"],
                 "messages": [AIMessage(content=msg)],
@@ -305,25 +658,81 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
         if state.get("dpdp_consent") and not patient.dpdp_consent:
             patient.dpdp_consent = True
             patient.dpdp_consent_at = datetime.now(timezone.utc)
+            db.commit()
 
-        # Determine procedure & clinical parameters deterministically
+        # If patient explicitly has no policy -> Self-pay / 0% EMI counseling
+        if slots.get("has_health_policy") is False:
+            reply = (
+                "Koi baat nahi! Bina insurance ke bhi Eye7 par **0% No-Cost EMI** options available hain:\n\n"
+                "• **Contoura Vision (Blade-Free):** ₹95,000 (₹7,917/month × 12m @ 0% EMI)\n"
+                "• **SILK Flapless:** ₹1,15,000 (₹9,584/month × 12m @ 0% EMI)\n"
+                "• **Standard / Toric Cataract:** ₹35,000 – ₹85,000\n\n"
+                "Kya main aapka **Pre-Op Workup slot** book kar doon?"
+            )
+            return {
+                "slots": slots,
+                "pending_stage": "none",
+                "reply_text": reply,
+                "quick_replies": ["Book Sunday Slot", "View My 7-Stage Status"],
+                "messages": [AIMessage(content=reply)],
+            }
+
+        # Determine if this is an active audit request or if we still need policy details
         is_cataract = (
             extracted.get("procedure_type") == "CATARACT"
+            or slots.get("procedure") == "CATARACT"
             or any(k in lower for k in ["cataract", "motiyabind", "iol", "multifocal", "ramesh"])
         )
 
-        # Extract power if present in text
-        power_match = re.search(r"([+-]?\d{1,2}\.\d{1,2})\s*d", lower)
-        parsed_power = abs(float(power_match.group(1))) if power_match else None
+        # Check if user just said "Yes I have Health Policy" / "Check Health Insurance Claim" without giving policy details yet
+        has_power = slots.get("eye_power_dioptres") is not None or extracted.get("sphere_od") is not None
+        has_insurer = bool(slots.get("insurer_name") or extracted.get("insurer_name"))
+        has_attachment = bool(extracted)
+        explicit_known_demo = any(k in lower for k in ["aarav", "ramesh", "star health", "hdfc", "cghs", "-8.5", "-3.5"])
 
+        if not has_attachment and not explicit_known_demo:
+            missing_policy: List[str] = []
+            if not has_insurer:
+                missing_policy.append("• **Insurance Company ka naam** (e.g., Star Health, HDFC ERGO, ICICI Lombard, CGHS, Care Health)")
+            if not slots.get("policy_inception_date"):
+                missing_policy.append("• **Policy kitne saal purani hai** (e.g., 3 years active, ya start year — Cataract/LASIK ke liye 24-month waiting period check hota hai)")
+            if not is_cataract and not has_power:
+                missing_policy.append("• **Aapka Eye Power (Dioptres)** (e.g., -8.5D ya -3.5D — IRDAI ±7.5D medical-necessity rule check karne ke liye)")
+            if is_cataract and not slots.get("lens_tier"):
+                missing_policy.append("• **Preferred Lens Tier** (Standard Monofocal, Toric, ya Premium Multifocal IOL)")
+
+            if missing_policy:
+                draft = (
+                    "Bilkul! Aapka **Health Insurance Claim & Eligibility** check karne ke liye kripya yeh missing details batayein "
+                    "(ya neeche **Paperclip / Attach Sample** se apni Prescription & Policy upload karein):\n\n"
+                    + "\n".join(missing_policy)
+                )
+                reply = _polish_with_llm(text, draft)
+                return {
+                    "slots": slots,
+                    "pending_stage": "insurance_policy",
+                    "reply_text": reply,
+                    "quick_replies": [
+                        "Star Health, 3 yrs active, -8.5D",
+                        "CGHS 5 yrs, Multifocal Cataract",
+                        "No Policy (Show 0% EMI)",
+                    ],
+                    "messages": [AIMessage(content=reply)],
+                }
+
+        # Run deterministic rules engine
         if is_cataract:
             proc_type = "CATARACT"
-            insurer = extracted.get("insurer_name") or "CGHS / New India Mediclaim"
-            pol_masked = extracted.get("policy_number_masked") or "****9921"
-            inception = extracted.get("policy_inception_date") or "2020-04-10"
+            insurer = extracted.get("insurer_name") or slots.get("insurer_name") or "CGHS / New India Mediclaim"
+            pol_masked = (
+                extracted.get("policy_number_masked")
+                or (mask_policy_number(slots["policy_number"]) if slots.get("policy_number") else "****9921")
+            )
+            inception = extracted.get("policy_inception_date") or slots.get("policy_inception_date") or "2020-04-10"
+            lens_key = slots.get("lens_tier") or "PREMIUM_MULTIFOCAL"
             est = evaluate_cataract_estimate(
                 policy_inception_date=inception,
-                lens_tier="PREMIUM_MULTIFOCAL",
+                lens_tier=lens_key,
                 insurer_sub_limit_inr=50000,
             )
             present_docs = extracted.get("present_docs") or [
@@ -346,11 +755,18 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
             se_val = (
                 abs(float(extracted["sphere_od"]))
                 if extracted.get("sphere_od") is not None
-                else (parsed_power if parsed_power is not None else 8.5)
+                else (float(slots["eye_power_dioptres"]) if slots.get("eye_power_dioptres") is not None else 8.5)
             )
-            insurer = extracted.get("insurer_name") or ("HDFC ERGO General Insurance" if se_val < 7.5 else "Star Health & Allied Insurance")
-            pol_masked = extracted.get("policy_number_masked") or ("****4109" if se_val < 7.5 else "****8842")
-            inception = extracted.get("policy_inception_date") or "2022-05-15"
+            insurer = (
+                extracted.get("insurer_name")
+                or slots.get("insurer_name")
+                or ("HDFC ERGO General Insurance" if se_val < 7.5 else "Star Health & Allied Insurance")
+            )
+            pol_masked = (
+                extracted.get("policy_number_masked")
+                or (mask_policy_number(slots["policy_number"]) if slots.get("policy_number") else ("****4109" if se_val < 7.5 else "****8842"))
+            )
+            inception = extracted.get("policy_inception_date") or slots.get("policy_inception_date") or "2022-05-15"
             est = evaluate_lasik_eligibility(
                 sphere_od=-se_val,
                 sphere_os=-max(0.0, se_val - 0.25),
@@ -374,7 +790,6 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
         branch = db.query(Branch).filter(Branch.code == "LAJPAT_NAGAR").first()
         claim_status = "AWAITING_TPA_APPROVAL" if est["eligible"] else "SELF_PAY_CONVERTED"
 
-        # Reuse existing awaiting claim for this thread_id so LangGraph interrupt/resume is idempotent
         tid = state.get("thread_id")
         claim = (
             db.query(Claim)
@@ -386,10 +801,31 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
         )
 
         if claim is None:
-            import uuid
+            claim_ref = f"CLM-EYE7-{uuid.uuid4().hex[:6].upper()}"
+            portal_code = resolve_portal_code(insurer)
+            autofill = generate_insurer_autofill_payload(
+                portal_code=portal_code,
+                claim_ref=claim_ref,
+                patient_name=patient.name,
+                patient_code=patient.patient_code,
+                patient_age=patient.age,
+                branch_name=branch.name if branch else "Eye7 Lajpat Nagar",
+                procedure_type=proc_type,
+                lens_tier=lens_tier,
+                insurer_name=insurer,
+                policy_number_masked=pol_masked,
+                policy_inception_date=inception,
+                estimated_total_cost_inr=est["estimated_total_cost_inr"],
+                estimated_insurer_share_inr=est["estimated_insurer_share_inr"],
+                estimated_patient_oop_inr=est["estimated_patient_oop_inr"],
+                spherical_eq_od=se_od,
+                spherical_eq_os=se_os,
+                present_docs=audit["present_docs"],
+                missing_docs=audit["missing_docs"],
+            )
 
             claim = Claim(
-                claim_ref=f"CLM-EYE7-{uuid.uuid4().hex[:6].upper()}",
+                claim_ref=claim_ref,
                 patient_id=patient.id,
                 branch_id=branch.id if branch else None,
                 procedure_type=proc_type,
@@ -409,7 +845,9 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
                 status=claim_status,
                 sla_type=sla_type,
                 sla_deadline=default_sla_deadline(sla_type),
-                tpa_notes="; ".join(audit["rejection_risk_alerts"]) or "Ready for Eye7 TPA Coordinator review.",
+                tpa_notes="; ".join(audit["rejection_risk_alerts"]) or "Autofill packet ready for Eye7 TPA Coordinator review.",
+                insurer_portal_code=portal_code,
+                autofill_payload=autofill,
                 thread_id=tid,
             )
             db.add(claim)
@@ -432,8 +870,8 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
                 StatusEvent(
                     patient_id=patient.id,
                     stage="Insurance Pre-Auth / Self-Pay",
-                    title=f"Claim Audited ({claim.claim_ref})",
-                    detail=f"{proc_type} • Readiness {audit['readiness_score_pct']}% • Status: {claim_status}",
+                    title=f"Claim Raised ({claim.claim_ref})",
+                    detail=f"{proc_type} • {insurer} • Readiness {audit['readiness_score_pct']}% • Queued for TPA HITL Autofill.",
                     actor="Insurance Co-Pilot",
                 )
             )
@@ -441,18 +879,18 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
 
         dossier_url = f"/api/claims/{claim.id}/dossier.pdf"
         missing_str = ", ".join(audit["missing_docs"][:3]) if audit["missing_docs"] else "None"
-        risk_str = f"\n• **Alert:** {audit['rejection_risk_alerts'][0]}" if audit["rejection_risk_alerts"] else ""
+        risk_str = f"\n• **Rejection Risk Alert:** {audit['rejection_risk_alerts'][0]}" if audit["rejection_risk_alerts"] else ""
 
         if est["eligible"]:
             reply = (
-                f"**Insurance Pre-Check Complete ({claim.claim_ref})**\n"
+                f"**Claim Raised & Pre-Check Complete ({claim.claim_ref})**\n"
+                f"• **Insurer:** {insurer} ({pol_masked})\n"
                 f"• **Procedure:** {proc_type} ({lens_tier})\n"
                 f"• **Est. Insurer Share:** ₹{est['estimated_insurer_share_inr']:,} | **Patient Out-of-Pocket:** ₹{est['estimated_patient_oop_inr']:,}\n"
                 f"• **Document Readiness:** {audit['readiness_score_pct']}% (Missing: {missing_str}){risk_str}\n"
-                f"• **Status:** Queued for **Eye7 TPA Coordinator HITL Approval**.\n"
+                f"• **Next Step (HITL):** Auto-filled packet **Eye7 TPA Desk** ko bhej diya gaya hai. Jaise hi staff isey **{insurer}** portal par forward karenge, aapko yahin WhatsApp par live update milega.\n"
                 f"• _{est['disclaimer']}_"
             )
-            # Pause at HITL gate when eligible
             hitl_decision = interrupt(
                 {
                     "claim_id": claim.id,
@@ -462,9 +900,11 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
                 }
             )
             if isinstance(hitl_decision, dict):
-                final_status = "APPROVED" if hitl_decision.get("approved") else "REJECTED"
-                reply += f"\n\n**TPA Update:** Claim {claim.claim_ref} has been **{final_status}** by Eye7 TPA Desk."
+                final_status = hitl_decision.get("decision") or ("APPROVED" if hitl_decision.get("approved") else "REJECTED")
+                reply += f"\n\n**TPA Update:** Claim {claim.claim_ref} updated to **{final_status}**."
                 return {
+                    "slots": slots,
+                    "pending_stage": "none",
                     "claim_id": claim.id,
                     "dossier_url": dossier_url,
                     "hitl_status": final_status,
@@ -480,6 +920,8 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
             )
 
         return {
+            "slots": slots,
+            "pending_stage": "none",
             "claim_id": claim.id,
             "dossier_url": dossier_url,
             "hitl_status": claim_status,
@@ -492,7 +934,7 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
 
 
 def patient_status_agent(state: CarePilotState) -> Dict[str, Any]:
-    """Return exact stage in the 7-stage lifecycle + next actionable step + PDF link."""
+    """Return exact stage in the 7-stage lifecycle + claim settlement status + PDF link."""
     db = SessionLocal()
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
@@ -503,18 +945,28 @@ def patient_status_agent(state: CarePilotState) -> Dict[str, Any]:
         idx = STAGE_ORDER.index(stage) + 1 if stage in STAGE_ORDER else 1
         dossier_url = f"/api/claims/{latest_claim.id}/dossier.pdf" if latest_claim else None
 
-        next_step = (
-            "Complete missing IOL Sticker upload & TPA approval."
-            if latest_claim and latest_claim.status == "AWAITING_TPA_APPROVAL"
-            else "Follow your scheduled pre-op/post-op care instructions."
-        )
+        if latest_claim:
+            claim_line = f"• **Latest Claim ({latest_claim.claim_ref}):** Status = **{latest_claim.status}** ({latest_claim.insurer_name})\n"
+            if latest_claim.status == "AWAITING_TPA_APPROVAL":
+                next_step = "Awaiting Eye7 TPA Coordinator HITL verification & insurer portal forwarding."
+            elif latest_claim.status == "FORWARDED_TO_INSURER":
+                next_step = "Claim packet forwarded to insurer portal; waiting for insurer pre-auth/settlement."
+            elif latest_claim.status == "CLAIM_SETTLED":
+                next_step = "Claim settled! Thank you for choosing Eye7 Eye Hospitals."
+            else:
+                next_step = "Upload any pending documents on WhatsApp or review your Dossier PDF."
+        else:
+            claim_line = ""
+            next_step = "Follow your scheduled pre-op/post-op care instructions."
+
         reply = (
-            f"**Patient Lifecycle Tracker — {patient.name} ({patient.patient_code})**\n"
+            f"**Live Patient Lifecycle Tracker — {patient.name} ({patient.patient_code})**\n"
             f"• **Current Stage ({idx}/7):** {stage}\n"
-            f"• **Next Actionable Step:** {next_step}\n"
-            + (f"• **Claim Readiness Dossier:** Ready to download ({latest_claim.claim_ref})." if latest_claim else "")
+            f"{claim_line}"
+            f"• **Next Actionable Step:** {next_step}"
         )
         return {
+            "pending_stage": "none",
             "claim_id": latest_claim.id if latest_claim else None,
             "dossier_url": dossier_url,
             "reply_text": reply,

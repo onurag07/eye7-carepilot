@@ -1,9 +1,9 @@
-"""Web Simulator chat, DPDP-gated file upload, and synthetic sample docs endpoints."""
+"""Web Simulator chat, persistent chat history, DPDP-gated file upload & sample docs."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
-from app.db.models import Patient
+from app.db.models import ChatMessage, Patient
 from app.graph.workflow import run_carepilot_turn
 from app.rules.pii_guard import check_dpdp_consent
 from app.services.ocr_extractor import extract_document_payload
@@ -56,11 +56,83 @@ def _resolve_or_create_patient(db: Session, req_phone: str, patient_id: Optional
     return new_pt
 
 
+def persist_chat_message(
+    db: Session,
+    *,
+    patient_id: int,
+    thread_id: str,
+    sender: str,
+    channel: str,
+    text: str,
+    quick_replies: Optional[List[str]] = None,
+    dossier_url: Optional[str] = None,
+    red_flag: bool = False,
+    attachment_label: Optional[str] = None,
+) -> ChatMessage:
+    msg = ChatMessage(
+        patient_id=patient_id,
+        thread_id=thread_id,
+        sender=sender,
+        channel=channel,
+        text=text,
+        quick_replies=quick_replies or [],
+        dossier_url=dossier_url,
+        red_flag=red_flag,
+        attachment_label=attachment_label,
+    )
+    db.add(msg)
+    db.commit()
+    db.refresh(msg)
+    return msg
+
+
+@router.get("/chat/history/{patient_id}")
+def get_chat_history(patient_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Return persistent WhatsApp / Simulator messages (including real-time staff push updates)."""
+    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found.")
+    rows = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.patient_id == patient_id)
+        .order_by(ChatMessage.id.asc())
+        .all()
+    )
+    return {
+        "patient_id": patient_id,
+        "patient_name": patient.name,
+        "messages": [
+            {
+                "id": f"msg_{r.id}",
+                "sender": r.sender,
+                "channel": r.channel,
+                "text": r.text,
+                "quickReplies": r.quick_replies or [],
+                "dossierUrl": r.dossier_url,
+                "redFlag": r.red_flag,
+                "attachmentLabel": r.attachment_label,
+                "timestamp": r.created_at.strftime("%I:%M %p") if r.created_at else "",
+            }
+            for r in rows
+        ],
+    }
+
+
 @router.post("/chat")
 def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Run one turn through the CarePilot LangGraph workflow."""
+    """Run one conversational turn through CarePilot LangGraph and persist history."""
     patient = _resolve_or_create_patient(db, req.sender_phone, req.patient_id, req.patient_name)
     thread_id = req.thread_id or f"sim_{patient.id}"
+
+    persist_chat_message(
+        db,
+        patient_id=patient.id,
+        thread_id=thread_id,
+        sender="patient",
+        channel="web_sim",
+        text=req.text,
+        attachment_label=req.sample_doc_name,
+    )
 
     attachment_extracted = None
     attachment_name = None
@@ -71,6 +143,15 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
             raise HTTPException(status_code=404, detail="Sample document not found.")
         ok, err_msg = check_dpdp_consent(req.dpdp_consent or patient.dpdp_consent)
         if not ok:
+            persist_chat_message(
+                db,
+                patient_id=patient.id,
+                thread_id=thread_id,
+                sender="bot",
+                channel="web_sim",
+                text=err_msg,
+                quick_replies=["I Consent (DPDP Act)"],
+            )
             return {
                 "patient_id": patient.id,
                 "thread_id": thread_id,
@@ -101,16 +182,34 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
         thread_id=thread_id,
     )
 
+    reply_text = result.get("reply_text", "")
+    quick_replies = result.get("quick_replies", [])
+    dossier_url = result.get("dossier_url")
+    red_flag = bool(result.get("red_flag_detected"))
+
+    persist_chat_message(
+        db,
+        patient_id=patient.id,
+        thread_id=thread_id,
+        sender="bot",
+        channel="web_sim",
+        text=reply_text,
+        quick_replies=quick_replies,
+        dossier_url=dossier_url,
+        red_flag=red_flag,
+    )
+
+    db.refresh(patient)
     return {
         "patient_id": patient.id,
         "patient_name": patient.name,
         "thread_id": thread_id,
         "route": result.get("route"),
-        "red_flag_detected": bool(result.get("red_flag_detected")),
-        "reply_text": result.get("reply_text", ""),
-        "quick_replies": result.get("quick_replies", []),
+        "red_flag_detected": red_flag,
+        "reply_text": reply_text,
+        "quick_replies": quick_replies,
         "claim_id": result.get("claim_id"),
-        "dossier_url": result.get("dossier_url"),
+        "dossier_url": dossier_url,
         "escalation_id": result.get("escalation_id"),
         "appointment_id": result.get("appointment_id"),
         "hitl_status": result.get("hitl_status"),
@@ -131,8 +230,27 @@ async def chat_upload_endpoint(
     patient = _resolve_or_create_patient(db, sender_phone, patient_id, None)
     tid = thread_id or f"sim_{patient.id}"
 
+    persist_chat_message(
+        db,
+        patient_id=patient.id,
+        thread_id=tid,
+        sender="patient",
+        channel="web_sim",
+        text=text,
+        attachment_label=file.filename,
+    )
+
     ok, err_msg = check_dpdp_consent(dpdp_consent or patient.dpdp_consent)
     if not ok:
+        persist_chat_message(
+            db,
+            patient_id=patient.id,
+            thread_id=tid,
+            sender="bot",
+            channel="web_sim",
+            text=err_msg,
+            quick_replies=["I Consent (DPDP Act)"],
+        )
         return {
             "patient_id": patient.id,
             "thread_id": tid,
@@ -158,16 +276,34 @@ async def chat_upload_endpoint(
         },
         thread_id=tid,
     )
+
+    reply_text = result.get("reply_text", "")
+    quick_replies = result.get("quick_replies", [])
+    dossier_url = result.get("dossier_url")
+    red_flag = bool(result.get("red_flag_detected"))
+
+    persist_chat_message(
+        db,
+        patient_id=patient.id,
+        thread_id=tid,
+        sender="bot",
+        channel="web_sim",
+        text=reply_text,
+        quick_replies=quick_replies,
+        dossier_url=dossier_url,
+        red_flag=red_flag,
+    )
+
     return {
         "patient_id": patient.id,
         "patient_name": patient.name,
         "thread_id": tid,
         "route": result.get("route"),
-        "red_flag_detected": bool(result.get("red_flag_detected")),
-        "reply_text": result.get("reply_text", ""),
-        "quick_replies": result.get("quick_replies", []),
+        "red_flag_detected": red_flag,
+        "reply_text": reply_text,
+        "quick_replies": quick_replies,
         "claim_id": result.get("claim_id"),
-        "dossier_url": result.get("dossier_url"),
+        "dossier_url": dossier_url,
         "extracted": extracted,
     }
 

@@ -128,6 +128,10 @@ class Claim(Base):
     sla_type: Mapped[str] = mapped_column(String(40), default="INITIAL_CASHLESS_1H")
     sla_deadline: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     tpa_notes: Mapped[str] = mapped_column(Text, default="")
+    insurer_portal_code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    autofill_payload: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    forwarded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    settled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     thread_id: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -180,3 +184,19 @@ class Escalation(Base):
 
     patient: Mapped["Patient"] = relationship("Patient", back_populates="escalations")
     branch: Mapped[Optional["Branch"]] = relationship("Branch")
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
+    thread_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    sender: Mapped[str] = mapped_column(String(24), nullable=False)  # patient | bot | staff_push
+    channel: Mapped[str] = mapped_column(String(32), default="web_sim")
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    quick_replies: Mapped[list] = mapped_column(JSON, default=list)
+    dossier_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    red_flag: Mapped[bool] = mapped_column(Boolean, default=False)
+    attachment_label: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

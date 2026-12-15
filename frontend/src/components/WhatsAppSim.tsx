@@ -16,13 +16,13 @@ import { getFullApiUrl, PatientItem } from "@/lib/api";
 
 export interface ChatBubble {
   id: string;
-  sender: "patient" | "bot";
+  sender: "patient" | "bot" | "staff_push";
   text: string;
   timestamp: string;
   quickReplies?: string[];
   dossierUrl?: string | null;
   redFlag?: boolean;
-  attachmentLabel?: string;
+  attachmentLabel?: string | null;
 }
 
 interface WhatsAppSimProps {
@@ -157,6 +157,7 @@ export default function WhatsAppSim({
       <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#ECE5DD]/55">
         {messages.map((m) => {
           const isPatient = m.sender === "patient";
+          const isStaffPush = m.sender === "staff_push";
           return (
             <div
               key={m.id}
@@ -168,9 +169,16 @@ export default function WhatsAppSim({
                     ? "bg-[#D9FDD3] text-slate-900 rounded-tr-none"
                     : m.redFlag
                     ? "bg-rose-50 text-rose-950 border-2 border-rose-500 rounded-tl-none"
+                    : isStaffPush
+                    ? "bg-teal-50 text-slate-900 border-2 border-[#0F4C5C] rounded-tl-none"
                     : "bg-white text-slate-800 border border-slate-200 rounded-tl-none"
                 }`}
               >
+                {isStaffPush && (
+                  <div className="mb-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0F4C5C] text-white text-[10px] font-semibold">
+                    Live Staff / TPA Real-Time Update
+                  </div>
+                )}
                 {m.attachmentLabel && (
                   <div className="mb-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800/10 text-[10px] font-semibold">
                     <Paperclip className="w-3 h-3" />

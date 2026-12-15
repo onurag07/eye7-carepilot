@@ -55,7 +55,9 @@ def _is_usable_key(key: str) -> bool:
     lowered = key.strip().lower()
     return not (
         lowered.startswith("your_")
+        or lowered.startswith("paste_")
         or lowered.startswith("placeholder")
+        or lowered.startswith("sk-placeholder")
         or lowered in {"changeme", "none", "test", "dummy"}
     )
 

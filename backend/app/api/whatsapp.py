@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
+from app.api.chat import persist_chat_message
 from app.config import get_settings
 from app.db.database import get_db
 from app.db.models import Patient
@@ -32,7 +33,7 @@ def verify_whatsapp_webhook(
 
 @router.post("/whatsapp")
 async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Process inbound WhatsApp messages through the exact same CarePilot LangGraph."""
+    """Process inbound WhatsApp messages through the exact same CarePilot LangGraph & persist history."""
     payload = await request.json()
     messages = parse_meta_webhook_payload(payload)
     processed = []
@@ -53,6 +54,16 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
             db.refresh(patient)
 
         tid = msg.thread_id or f"wa_{patient.id}"
+        persist_chat_message(
+            db,
+            patient_id=patient.id,
+            thread_id=tid,
+            sender="patient",
+            channel="whatsapp_cloud",
+            text=msg.text,
+            attachment_label=msg.attachment_name,
+        )
+
         result = run_carepilot_turn(
             {
                 "thread_id": tid,
@@ -65,7 +76,31 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
             thread_id=tid,
         )
         reply_text = result.get("reply_text", "")
-        await send_whatsapp_cloud_message(msg.sender_phone, reply_text)
-        processed.append({"phone": msg.sender_phone, "route": result.get("route"), "reply_preview": reply_text[:120]})
+        quick_replies = result.get("quick_replies", [])
+        dossier_url = result.get("dossier_url")
+        red_flag = bool(result.get("red_flag_detected"))
+
+        persist_chat_message(
+            db,
+            patient_id=patient.id,
+            thread_id=tid,
+            sender="bot",
+            channel="whatsapp_cloud",
+            text=reply_text,
+            quick_replies=quick_replies,
+            dossier_url=dossier_url,
+            red_flag=red_flag,
+        )
+
+        dispatched = await send_whatsapp_cloud_message(msg.sender_phone, reply_text, quick_replies=quick_replies)
+        processed.append(
+            {
+                "phone": msg.sender_phone,
+                "patient_id": patient.id,
+                "route": result.get("route"),
+                "dispatched_via_meta": dispatched,
+                "reply_preview": reply_text[:140],
+            }
+        )
 
     return {"status": "ok", "processed_count": len(processed), "processed": processed}

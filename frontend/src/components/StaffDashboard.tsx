@@ -253,8 +253,10 @@ export default function StaffDashboard({
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                            c.status === "APPROVED"
+                            c.status === "CLAIM_SETTLED" || c.status === "PRE_AUTH_APPROVED" || c.status === "APPROVED"
                               ? "bg-emerald-100 text-emerald-800"
+                              : c.status === "FORWARDED_TO_INSURER"
+                              ? "bg-teal-100 text-[#0F4C5C]"
                               : c.status === "AWAITING_TPA_APPROVAL"
                               ? "bg-amber-100 text-amber-800"
                               : c.status === "SELF_PAY_CONVERTED"
@@ -439,6 +441,7 @@ export default function StaffDashboard({
 
       <ClaimReviewModal
         claim={reviewClaim}
+        portals={data.insurer_portals || []}
         onClose={() => setReviewClaim(null)}
         onActionComplete={onRefresh}
       />

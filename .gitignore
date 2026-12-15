@@ -18,7 +18,9 @@ node_modules/
 out/
 npm-debug.log*
 
-# OS / IDE
+# Local dev/smoke databases
+*.db
+*.sqlite3
 .DS_Store
 Thumbs.db
 .vscode/

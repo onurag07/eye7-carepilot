@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   DashboardSummary,
+  fetchChatHistory,
   fetchDashboardSummary,
   sendChatMessage,
   uploadChatDocument,
@@ -21,12 +22,12 @@ const WELCOME_MSG: ChatBubble = {
   text:
     "Namaste! Main **Eye7 CarePilot** hoon.\n" +
     "Aap mujhse Delhi-NCR ke 6 Eye7 centres par appointment book kar sakte hain, LASIK/Cataract insurance eligibility check kar sakte hain, ya post-op care ke baare mein pooch sakte hain.\n\n" +
-    "Tip: Upar **90s Pitch Triggers** mein se koi bhi scenario click karein!",
+    "Tip: Type 'Hi' for guided multi-turn triage, or click any **90s Pitch Trigger** above!",
   timestamp: nowTime(),
   quickReplies: [
-    "Sunday LASIK slot chahiye",
-    "Check -8.5D LASIK Insurance",
-    "View My 7-Stage Status",
+    "Book LASIK Appointment",
+    "Book Cataract Checkup",
+    "Check Health Insurance Claim",
   ],
 };
 
@@ -41,25 +42,67 @@ export default function HomePage() {
   const [sending, setSending] = useState<boolean>(false);
   const [pulseSync, setPulseSync] = useState<boolean>(false);
 
-  const loadDashboard = useCallback(async (triggerPulse = false) => {
+  const loadChatForPatient = useCallback(async (ptId: number | null) => {
+    if (!ptId) return;
     try {
-      const summary = await fetchDashboardSummary();
-      setDashboard(summary);
-      setSelectedPatientId((prev) => prev ?? (summary.patients[0]?.id ?? null));
-      if (triggerPulse) {
-        setPulseSync(true);
-        setTimeout(() => setPulseSync(false), 1200);
+      const history = await fetchChatHistory(ptId);
+      if (history.length > 0) {
+        setMessages(
+          history.map((m) => ({
+            id: m.id,
+            sender: m.sender,
+            text: m.text,
+            timestamp: m.timestamp || nowTime(),
+            quickReplies: m.quickReplies,
+            dossierUrl: m.dossierUrl,
+            redFlag: m.redFlag,
+            attachmentLabel: m.attachmentLabel,
+          }))
+        );
+      } else {
+        setMessages([WELCOME_MSG]);
       }
     } catch (err) {
-      console.error("Failed to fetch dashboard:", err);
+      console.error("Failed to fetch chat history:", err);
     }
   }, []);
 
+  const loadDashboard = useCallback(
+    async (triggerPulse = false) => {
+      try {
+        const summary = await fetchDashboardSummary();
+        setDashboard(summary);
+        setSelectedPatientId((prev) => prev ?? (summary.patients[0]?.id ?? null));
+        if (triggerPulse) {
+          setPulseSync(true);
+          setTimeout(() => setPulseSync(false), 1200);
+        }
+      } catch (err) {
+        console.error("Failed to fetch dashboard:", err);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     loadDashboard(false);
-    const interval = setInterval(() => loadDashboard(false), 5000);
+    const interval = setInterval(() => {
+      loadDashboard(false);
+      if (selectedPatientId) {
+        loadChatForPatient(selectedPatientId);
+      }
+    }, 3500);
     return () => clearInterval(interval);
-  }, [loadDashboard]);
+  }, [loadDashboard, loadChatForPatient, selectedPatientId]);
+
+  const handleSelectPatient = (id: number | null) => {
+    setSelectedPatientId(id);
+    if (id === null) {
+      setMessages([WELCOME_MSG]);
+    } else {
+      loadChatForPatient(id);
+    }
+  };
 
   const handleSendMessage = async (
     text: string,
@@ -81,13 +124,14 @@ export default function HomePage() {
       const pt = dashboard?.patients.find((p) => p.id === ptId);
       const res = await sendChatMessage({
         patient_id: ptId ?? undefined,
-        sender_phone: pt?.phone || "+919811009999",
+        sender_phone: pt?.phone || `+91981100${Math.floor(1000 + Math.random() * 8999)}`,
         text,
         dpdp_consent: dpdpConsent,
         sample_doc_name: sampleDocName,
       });
 
-      if (res.patient_id) setSelectedPatientId(res.patient_id);
+      const resolvedId = res.patient_id || ptId;
+      if (resolvedId) setSelectedPatientId(resolvedId);
 
       const botBubble: ChatBubble = {
         id: `b_${Date.now()}`,
@@ -102,9 +146,10 @@ export default function HomePage() {
 
       if (res.red_flag_detected) setActiveTab("escalations");
       else if (res.route === "insurance_claim") setActiveTab("claims");
-      else if (res.route === "triage_booking") setActiveTab("appointments");
+      else if (res.route === "triage_booking" && res.appointment_id) setActiveTab("appointments");
 
       await loadDashboard(true);
+      if (resolvedId) await loadChatForPatient(resolvedId);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -142,20 +187,10 @@ export default function HomePage() {
       formData.append("text", `Please audit my uploaded file ${file.name}`);
 
       const res = await uploadChatDocument(formData);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `b_${Date.now()}`,
-          sender: "bot",
-          text: res.reply_text,
-          timestamp: nowTime(),
-          quickReplies: res.quick_replies,
-          dossierUrl: res.dossier_url,
-          redFlag: res.red_flag_detected,
-        },
-      ]);
+      if (res.patient_id) setSelectedPatientId(res.patient_id);
       setActiveTab("claims");
       await loadDashboard(true);
+      await loadChatForPatient(res.patient_id || selectedPatientId);
     } finally {
       setSending(false);
     }
@@ -172,15 +207,14 @@ export default function HomePage() {
     const targetId = matchedPt?.id ?? selectedPatientId;
     if (targetId) setSelectedPatientId(targetId);
 
-    setMessages([
-      {
-        ...WELCOME_MSG,
-        id: `reset_${Date.now()}`,
-        text: `Loaded Demo Scenario: **${scenario.label}** (${scenario.patientName})`,
-      },
-    ]);
-
     await handleSendMessage(scenario.message, scenario.sampleDocName, targetId);
+  };
+
+  const handleStaffRefresh = async () => {
+    await loadDashboard(true);
+    if (selectedPatientId) {
+      await loadChatForPatient(selectedPatientId);
+    }
   };
 
   return (
@@ -201,7 +235,7 @@ export default function HomePage() {
           <WhatsAppSim
             patients={dashboard?.patients || []}
             selectedPatientId={selectedPatientId}
-            onSelectPatient={setSelectedPatientId}
+            onSelectPatient={handleSelectPatient}
             messages={messages}
             sending={sending}
             dpdpConsent={dpdpConsent}
@@ -218,8 +252,8 @@ export default function HomePage() {
             activeTab={activeTab}
             onTabChange={setActiveTab}
             selectedPatientId={selectedPatientId}
-            onSelectPatient={setSelectedPatientId}
-            onRefresh={() => loadDashboard(true)}
+            onSelectPatient={handleSelectPatient}
+            onRefresh={handleStaffRefresh}
             pulseSync={pulseSync}
           />
         </div>

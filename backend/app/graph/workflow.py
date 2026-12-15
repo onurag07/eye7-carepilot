@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -12,6 +12,7 @@ from langgraph.types import Command
 from app.db.database import get_pg_pool
 from app.graph.nodes import (
     clinical_escalation_node,
+    greeting_node,
     insurance_claim_agent,
     patient_status_agent,
     supervisor_node,
@@ -35,6 +36,7 @@ def build_workflow(use_memory_checkpointer: bool = False):
 
     builder = StateGraph(CarePilotState)
     builder.add_node("supervisor", supervisor_node)
+    builder.add_node("greeting", greeting_node)
     builder.add_node("clinical_escalation", clinical_escalation_node)
     builder.add_node("triage_booking", triage_booking_agent)
     builder.add_node("insurance_claim", insurance_claim_agent)
@@ -45,12 +47,14 @@ def build_workflow(use_memory_checkpointer: bool = False):
         "supervisor",
         _route_from_supervisor,
         {
+            "greeting": "greeting",
             "clinical_escalation": "clinical_escalation",
             "triage_booking": "triage_booking",
             "insurance_claim": "insurance_claim",
             "patient_status": "patient_status",
         },
     )
+    builder.add_edge("greeting", END)
     builder.add_edge("clinical_escalation", END)
     builder.add_edge("triage_booking", END)
     builder.add_edge("insurance_claim", END)
@@ -120,12 +124,20 @@ def run_carepilot_turn(initial_state: Dict[str, Any], thread_id: str) -> Dict[st
     return result
 
 
-def resume_carepilot_hitl(thread_id: str, approved: bool, notes: str = "") -> Dict[str, Any]:
+def resume_carepilot_hitl(
+    thread_id: str,
+    approved: bool,
+    notes: str = "",
+    decision: Optional[str] = None,
+) -> Dict[str, Any]:
     """Resume an interrupted LangGraph thread after Staff TPA HITL decision."""
     graph = get_carepilot_graph()
     config = {"configurable": {"thread_id": thread_id}}
     snapshot = graph.get_state(config)
     if not snapshot or not snapshot.next:
         return {"resumed": False, "reason": "No paused HITL checkpoint for thread."}
-    result = graph.invoke(Command(resume={"approved": approved, "notes": notes}), config=config)
+    result = graph.invoke(
+        Command(resume={"approved": approved, "decision": decision, "notes": notes}),
+        config=config,
+    )
     return {"resumed": True, "state": result}

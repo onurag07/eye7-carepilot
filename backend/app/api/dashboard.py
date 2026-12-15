@@ -8,9 +8,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.chat import persist_chat_message
 from app.db.database import get_db
 from app.db.models import Appointment, Branch, Claim, Escalation, Patient
 from app.rules.insurance_rules import evaluate_sla_status
+from app.services.insurer_autofill import (
+    INSURER_PORTAL_DIRECTORY,
+    generate_insurer_autofill_payload,
+    resolve_portal_code,
+)
+from app.services.whatsapp_service import send_whatsapp_cloud_message
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -20,9 +27,37 @@ class EscalationActionRequest(BaseModel):
     status: str = "ACKNOWLEDGED"  # ACKNOWLEDGED | RESOLVED
 
 
+def _ensure_autofill_dict(c: Claim) -> Dict[str, Any]:
+    if c.autofill_payload:
+        return c.autofill_payload
+    portal_code = c.insurer_portal_code or resolve_portal_code(c.insurer_name)
+    present_docs = [d.doc_type for d in c.documents if d.status == "PRESENT"]
+    missing_docs = [d.doc_type for d in c.documents if d.status != "PRESENT"]
+    return generate_insurer_autofill_payload(
+        portal_code=portal_code,
+        claim_ref=c.claim_ref,
+        patient_name=c.patient.name if c.patient else "Patient",
+        patient_code=c.patient.patient_code if c.patient else "EYE7-PT",
+        patient_age=c.patient.age if c.patient else 35,
+        branch_name=c.branch.name if c.branch else "Eye7 Lajpat Nagar",
+        procedure_type=c.procedure_type,
+        lens_tier=c.lens_tier or "Standard Eye7 Package",
+        insurer_name=c.insurer_name,
+        policy_number_masked=c.policy_number_masked,
+        policy_inception_date=c.policy_inception_date or "N/A",
+        estimated_total_cost_inr=c.estimated_total_cost_inr,
+        estimated_insurer_share_inr=c.estimated_insurer_share_inr,
+        estimated_patient_oop_inr=c.estimated_patient_oop_inr,
+        spherical_eq_od=c.spherical_eq_od,
+        spherical_eq_os=c.spherical_eq_os,
+        present_docs=present_docs,
+        missing_docs=missing_docs,
+    )
+
+
 @router.get("/summary")
 def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Return all live KPIs and 4-tab Staff Command Center data."""
+    """Return all live KPIs, Insurer Portal directory, and 4-tab Staff Command Center data."""
     branches = db.query(Branch).order_by(Branch.id).all()
     appointments = db.query(Appointment).order_by(Appointment.id.desc()).all()
     claims = db.query(Claim).order_by(Claim.id.desc()).all()
@@ -30,7 +65,7 @@ def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
     escalations = db.query(Escalation).order_by(Escalation.id.desc()).all()
 
     open_escalations = [e for e in escalations if e.status == "OPEN"]
-    pending_tpa = [c for c in claims if c.status == "AWAITING_TPA_APPROVAL"]
+    pending_tpa = [c for c in claims if c.status in ("AWAITING_TPA_APPROVAL", "FORWARDED_TO_INSURER")]
 
     return {
         "kpis": {
@@ -39,6 +74,9 @@ def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
             "pending_tpa_reviews": len(pending_tpa),
             "clinical_alerts": len(open_escalations),
         },
+        "insurer_portals": [
+            {"code": code, **meta} for code, meta in INSURER_PORTAL_DIRECTORY.items()
+        ],
         "branches": [
             {
                 "id": b.id,
@@ -92,6 +130,8 @@ def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "readiness_score_pct": c.readiness_score_pct,
                 "status": c.status,
                 "tpa_notes": c.tpa_notes,
+                "insurer_portal_code": c.insurer_portal_code or resolve_portal_code(c.insurer_name),
+                "autofill_payload": _ensure_autofill_dict(c),
                 "sla": evaluate_sla_status(c.sla_deadline, c.sla_type),
                 "dossier_url": f"/api/claims/{c.id}/dossier.pdf",
                 "documents": [
@@ -151,16 +191,34 @@ def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @router.post("/escalations/{escalation_id}/resolve")
-def resolve_escalation(
+async def resolve_escalation(
     escalation_id: int,
     req: EscalationActionRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Acknowledge & assign an On-Call Ophthalmologist to a clinical red-flag escalation."""
+    """Acknowledge & assign On-Call Ophthalmologist + push real-time WhatsApp update."""
     esc = db.query(Escalation).filter(Escalation.id == escalation_id).first()
     if not esc:
         raise HTTPException(status_code=404, detail="Escalation not found.")
     esc.assigned_doctor = req.assigned_doctor
     esc.status = req.status
     db.commit()
+
+    if esc.patient:
+        wa_msg = (
+            f"**Live Emergency Update ({esc.patient.name}):**\n"
+            f"Eye7 On-Call Ophthalmologist **{req.assigned_doctor}** ne aapka urgent alert accept kar liya hai aur aapse abhi connect kar rahe hain. "
+            "Emergency Helpline: **(011) 40 40 40 70**."
+        )
+        persist_chat_message(
+            db,
+            patient_id=esc.patient_id,
+            thread_id=f"sim_{esc.patient_id}",
+            sender="staff_push",
+            channel="whatsapp_push",
+            text=wa_msg,
+            red_flag=True,
+        )
+        await send_whatsapp_cloud_message(esc.patient.phone, wa_msg)
+
     return {"id": esc.id, "status": esc.status, "assigned_doctor": esc.assigned_doctor}
