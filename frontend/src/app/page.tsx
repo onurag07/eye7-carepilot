@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   DashboardSummary,
   fetchChatHistory,
@@ -41,6 +41,7 @@ export default function HomePage() {
   const [messages, setMessages] = useState<ChatBubble[]>([WELCOME_MSG]);
   const [sending, setSending] = useState<boolean>(false);
   const [pulseSync, setPulseSync] = useState<boolean>(false);
+  const hasInitializedPatient = useRef<boolean>(false);
 
   const loadChatForPatient = useCallback(async (ptId: number | null) => {
     if (!ptId) return;
@@ -71,7 +72,10 @@ export default function HomePage() {
     try {
       const summary = await fetchDashboardSummary();
       setDashboard(summary);
-      setSelectedPatientId((prev) => prev ?? (summary.patients[0]?.id ?? null));
+      if (!hasInitializedPatient.current && summary.patients.length > 0) {
+        hasInitializedPatient.current = true;
+        setSelectedPatientId(summary.patients[0].id);
+      }
       if (triggerPulse) {
         setPulseSync(true);
         setTimeout(() => setPulseSync(false), 1200);
@@ -83,9 +87,12 @@ export default function HomePage() {
 
   useEffect(() => {
     loadDashboard(false);
+  }, [loadDashboard]);
+
+  useEffect(() => {
     const interval = setInterval(() => {
       loadDashboard(false);
-      if (selectedPatientId) {
+      if (selectedPatientId !== null) {
         loadChatForPatient(selectedPatientId);
       }
     }, 3500);
@@ -93,6 +100,7 @@ export default function HomePage() {
   }, [loadDashboard, loadChatForPatient, selectedPatientId]);
 
   const handleSelectPatient = (id: number | null) => {
+    hasInitializedPatient.current = true;
     setSelectedPatientId(id);
     if (id === null) {
       setMessages([WELCOME_MSG]);
@@ -179,7 +187,10 @@ export default function HomePage() {
       const formData = new FormData();
       formData.append("file", file);
       if (selectedPatientId) formData.append("patient_id", String(selectedPatientId));
-      formData.append("sender_phone", pt?.phone || "+919811009999");
+      formData.append(
+        "sender_phone",
+        pt?.phone || `+91981100${Math.floor(1000 + Math.random() * 8999)}`
+      );
       formData.append("dpdp_consent", String(dpdpConsent));
       formData.append("text", `Please audit my uploaded file ${file.name}`);
 
