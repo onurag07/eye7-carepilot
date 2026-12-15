@@ -5,12 +5,19 @@ import {
   Activity,
   AlertTriangle,
   CalendarCheck,
+  Columns2,
   Eye,
   FileCheck2,
+  Lock,
+  LogOut,
+  MessageSquare,
   ShieldCheck,
   Sparkles,
+  Users,
 } from "lucide-react";
-import { DashboardSummary } from "@/lib/api";
+import { DashboardSummary, StaffProfile } from "@/lib/api";
+
+export type ViewMode = "split" | "patient" | "staff";
 
 export interface DemoScenario {
   id: string;
@@ -62,27 +69,31 @@ interface TopPitchBarProps {
   kpis?: DashboardSummary["kpis"];
   activeScenarioId: string | null;
   onRunScenario: (scenario: DemoScenario) => void;
-  staffRole: "TPA Coordinator" | "On-Call MD";
-  onToggleRole: () => void;
+  staff: StaffProfile | null;
+  onLogout: () => void;
+  viewMode: ViewMode;
+  onViewModeChange: (mode: ViewMode) => void;
 }
 
 export default function TopPitchBar({
   kpis,
   activeScenarioId,
   onRunScenario,
-  staffRole,
-  onToggleRole,
+  staff,
+  onLogout,
+  viewMode,
+  onViewModeChange,
 }: TopPitchBarProps) {
   return (
     <header className="bg-gradient-to-r from-[#0B1424] via-[#0F172A] to-[#0B2230] text-white border-b border-slate-800 shadow-md shrink-0">
       <div className="max-w-[1640px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Executive Brand Identity */}
+        {/* Left: Brand Identity */}
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F4C5C] to-[#166D82] border border-teal-400/30 flex items-center justify-center shadow-sm">
             <Eye className="w-5 h-5 text-teal-100" />
           </div>
           <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="font-bold tracking-tight text-base text-white">
                 Eye7 CarePilot
               </span>
@@ -97,46 +108,99 @@ export default function TopPitchBar({
           </div>
         </div>
 
-        {/* Center: Clean Tabular KPI Strip */}
+        {/* Center: View Mode Switcher + KPI Strip */}
         <div className="flex items-center gap-2 flex-wrap tabular-nums">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
-            <Activity className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="text-slate-400">Avg SLA:</span>
-            <span className="font-semibold text-emerald-300">
-              {kpis?.avg_response_time || "<3s vs 12h"}
-            </span>
+          <div className="inline-flex rounded-lg bg-slate-800/90 p-0.5 border border-slate-700">
+            <button
+              onClick={() => onViewModeChange("split")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+                viewMode === "split"
+                  ? "bg-[#0F4C5C] text-white"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              <Columns2 className="w-3 h-3" />
+              Split View
+            </button>
+            <button
+              onClick={() => onViewModeChange("patient")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+                viewMode === "patient"
+                  ? "bg-[#0F4C5C] text-white"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              <MessageSquare className="w-3 h-3" />
+              Patient Chat
+            </button>
+            <button
+              onClick={() => onViewModeChange("staff")}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+                viewMode === "staff"
+                  ? "bg-[#0F4C5C] text-white"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              <Users className="w-3 h-3" />
+              Staff Portal
+            </button>
           </div>
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
-            <CalendarCheck className="w-3.5 h-3.5 text-teal-300" />
-            <span className="text-slate-400">Slots:</span>
-            <span className="font-bold text-white">{kpis?.active_appointments ?? 0}</span>
-          </div>
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
-            <FileCheck2 className="w-3.5 h-3.5 text-amber-300" />
-            <span className="text-slate-400">TPA Queue:</span>
-            <span className="font-bold text-amber-300">{kpis?.pending_tpa_reviews ?? 0}</span>
-          </div>
-          <div
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs ${
-              (kpis?.clinical_alerts ?? 0) > 0
-                ? "bg-rose-950 border-rose-500/70 text-rose-100 animate-pulse"
-                : "bg-slate-800/75 border-slate-700/80 text-slate-300"
-            }`}
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-            <span>Alerts:</span>
-            <span className="font-bold">{kpis?.clinical_alerts ?? 0}</span>
-          </div>
+
+          {staff && kpis && (
+            <>
+              <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
+                <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="font-semibold text-emerald-300">{kpis.avg_response_time}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
+                <CalendarCheck className="w-3.5 h-3.5 text-teal-300" />
+                <span className="text-slate-400">Slots:</span>
+                <span className="font-bold text-white">{kpis.active_appointments}</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/75 border border-slate-700/80 text-xs">
+                <FileCheck2 className="w-3.5 h-3.5 text-amber-300" />
+                <span className="text-slate-400">TPA:</span>
+                <span className="font-bold text-amber-300">{kpis.pending_tpa_reviews}</span>
+              </div>
+              <div
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${
+                  kpis.clinical_alerts > 0
+                    ? "bg-rose-950 border-rose-500/70 text-rose-100 animate-pulse"
+                    : "bg-slate-800/75 border-slate-700/80 text-slate-300"
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                <span className="font-bold">{kpis.clinical_alerts}</span>
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Right: Role Toggle */}
-        <button
-          onClick={onToggleRole}
-          className="text-xs px-3.5 py-1.5 rounded-lg bg-[#0F4C5C] hover:bg-[#146276] border border-teal-400/30 text-teal-50 font-semibold transition cursor-pointer shadow-xs"
-          title="Switch Staff View Role"
-        >
-          Role: {staffRole}
-        </button>
+        {/* Right: Authenticated Staff Profile or Login Prompt */}
+        {staff ? (
+          <div className="flex items-center gap-2">
+            <div className="text-right">
+              <div className="text-xs font-semibold text-white">{staff.full_name}</div>
+              <div className="text-[10px] text-teal-300">{staff.role.replace("_", " ")}</div>
+            </div>
+            <button
+              onClick={onLogout}
+              title="Sign Out Staff Session"
+              className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:border-rose-500/50 border border-slate-700 text-slate-200 font-semibold transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => onViewModeChange("staff")}
+            className="inline-flex items-center gap-1.5 text-xs px-3.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-semibold cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            Staff Portal Locked (Login Required)
+          </button>
+        )}
       </div>
 
       {/* Sub-bar: 90s Pitch Triggers */}

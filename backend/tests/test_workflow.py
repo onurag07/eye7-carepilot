@@ -157,6 +157,42 @@ def test_sunday_booking_routes_to_indirapuram_never_preet_vihar(isolated_test_db
     assert res["appointment_id"] is not None
 
 
+def _staff_auth_headers(client: TestClient) -> dict[str, str]:
+    login = client.post("/api/auth/login", json={"email": "tpa@eye7.in", "password": "Eye7@2026"})
+    assert login.status_code == 200, login.text
+    token = login.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_staff_auth_gate_and_doc_toggle(isolated_test_db):
+    client = TestClient(app)
+
+    # Unauthenticated staff endpoints must return 401
+    assert client.get("/api/dashboard/summary").status_code == 401
+    assert client.get("/api/claims/1/dossier.pdf").status_code == 401
+    assert client.post("/api/claims/1/hitl", json={"decision": "FORWARD_TO_INSURER"}).status_code == 401
+
+    # Public patient switcher & WhatsApp chat still work for frontend patients
+    pub = client.get("/api/patients/public")
+    assert pub.status_code == 200
+    assert len(pub.json()["patients"]) == 4
+
+    # Login as TPA Coordinator -> 200 OK
+    headers = _staff_auth_headers(client)
+    dash = client.get("/api/dashboard/summary", headers=headers)
+    assert dash.status_code == 200
+    claims = dash.json()["claims"]
+    ramesh_claim = next(c for c in claims if c["procedure_type"] == "CATARACT")
+    missing_iol = next(d for d in ramesh_claim["documents"] if "IOL" in d["doc_type"])
+    assert missing_iol["status"] == "MISSING"
+
+    # Toggle missing IOL sticker to PRESENT -> readiness hits 100%
+    tog = client.post(f"/api/claims/{ramesh_claim['id']}/docs/{missing_iol['id']}/toggle", headers=headers)
+    assert tog.status_code == 200
+    assert tog.json()["doc_status"] == "PRESENT"
+    assert tog.json()["readiness_score_pct"] == 100
+
+
 def test_insurance_claim_hitl_autofill_forward_and_whatsapp_push(isolated_test_db):
     Session = isolated_test_db
     db = Session()
@@ -165,8 +201,10 @@ def test_insurance_claim_hitl_autofill_forward_and_whatsapp_push(isolated_test_d
     db.close()
 
     client = TestClient(app)
+    headers = _staff_auth_headers(client)
     fwd = client.post(
         f"/api/claims/{claim.id}/hitl",
+        headers=headers,
         json={
             "decision": "FORWARD_TO_INSURER",
             "insurer_portal": "STAR_HEALTH",
@@ -181,6 +219,7 @@ def test_insurance_claim_hitl_autofill_forward_and_whatsapp_push(isolated_test_d
 
     settled = client.post(
         f"/api/claims/{claim.id}/hitl",
+        headers=headers,
         json={"decision": "CLAIM_SETTLED", "insurer_portal": "STAR_HEALTH"},
     )
     assert settled.status_code == 200

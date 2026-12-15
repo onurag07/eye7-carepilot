@@ -1,4 +1,20 @@
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const STAFF_TOKEN_KEY = "eye7_staff_token";
+
+export interface StaffProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  role: "TPA_COORDINATOR" | "ON_CALL_MD" | "ADMIN" | string;
+  branch_code: string;
+}
+
+export interface PublicPatientItem {
+  id: number;
+  patient_code: string;
+  name: string;
+  phone: string;
+}
 
 export interface InsurerPortalInfo {
   code: string;
@@ -175,13 +191,83 @@ export type HitlDecisionType =
   | "CLAIM_SETTLED"
   | "REJECTED";
 
+export function getStaffToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(STAFF_TOKEN_KEY);
+}
+
+export function setStaffToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) window.localStorage.setItem(STAFF_TOKEN_KEY, token);
+  else window.localStorage.removeItem(STAFF_TOKEN_KEY);
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getStaffToken();
+  return {
+    ...(extra || {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 export function getFullApiUrl(path: string): string {
   if (path.startsWith("http")) return path;
   return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+export async function loginStaff(
+  email: string,
+  password: string
+): Promise<{ access_token: string; staff: StaffProfile }> {
+  const res = await fetch(`${API_BASE}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Invalid email or password");
+  }
+  const data = await res.json();
+  setStaffToken(data.access_token);
+  return data;
+}
+
+export async function fetchCurrentStaff(): Promise<StaffProfile | null> {
+  const token = getStaffToken();
+  if (!token) return null;
+  const res = await fetch(`${API_BASE}/api/auth/me`, {
+    headers: authHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    setStaffToken(null);
+    return null;
+  }
+  const data = await res.json();
+  return data.staff || null;
+}
+
+export function logoutStaff(): void {
+  setStaffToken(null);
+}
+
+export async function fetchPublicPatients(): Promise<PublicPatientItem[]> {
+  const res = await fetch(`${API_BASE}/api/patients/public`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.patients || [];
+}
+
 export async function fetchDashboardSummary(): Promise<DashboardSummary> {
-  const res = await fetch(`${API_BASE}/api/dashboard/summary`, { cache: "no-store" });
+  const res = await fetch(`${API_BASE}/api/dashboard/summary`, {
+    headers: authHeaders(),
+    cache: "no-store",
+  });
+  if (res.status === 401) {
+    setStaffToken(null);
+    throw new Error("UNAUTHORIZED");
+  }
   if (!res.ok) throw new Error(`Dashboard fetch failed: ${res.status}`);
   return res.json();
 }
@@ -228,7 +314,7 @@ export async function submitClaimHitl(
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/claims/${claimId}/hitl`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       decision,
       tpa_notes: tpaNotes,
@@ -238,6 +324,18 @@ export async function submitClaimHitl(
   if (!res.ok) throw new Error(`HITL update failed: ${res.status}`);
 }
 
+export async function toggleClaimDoc(
+  claimId: number,
+  docId: number
+): Promise<{ doc_status: "PRESENT" | "MISSING"; readiness_score_pct: number }> {
+  const res = await fetch(`${API_BASE}/api/claims/${claimId}/docs/${docId}/toggle`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error(`Doc toggle failed: ${res.status}`);
+  return res.json();
+}
+
 export async function resolveEscalation(
   escalationId: number,
   assignedDoctor: string,
@@ -245,7 +343,7 @@ export async function resolveEscalation(
 ): Promise<void> {
   const res = await fetch(`${API_BASE}/api/dashboard/escalations/${escalationId}/resolve`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ assigned_doctor: assignedDoctor, status }),
   });
   if (!res.ok) throw new Error(`Escalation resolve failed: ${res.status}`);

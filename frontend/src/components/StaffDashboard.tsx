@@ -12,6 +12,7 @@ import {
   Download,
   FileCheck2,
   History,
+  Search,
   UserCheck,
 } from "lucide-react";
 import {
@@ -85,6 +86,8 @@ export default function StaffDashboard({
   pulseSync,
 }: StaffDashboardProps) {
   const [branchFilter, setBranchFilter] = useState<string>("ALL");
+  const [claimFilter, setClaimFilter] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [showBranchSchedules, setShowBranchSchedules] = useState<boolean>(false);
   const [reviewClaim, setReviewClaim] = useState<ClaimItem | null>(null);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
@@ -92,15 +95,38 @@ export default function StaffDashboard({
   if (!data) {
     return (
       <section className="flex-1 bg-white rounded-2xl border border-slate-200 p-8 flex items-center justify-center text-sm text-slate-500">
-        Connecting to Eye7 CarePilot Command Center...
+        Loading Eye7 Staff Command Center...
       </section>
     );
   }
 
-  const filteredAppointments =
-    branchFilter === "ALL"
-      ? data.appointments
-      : data.appointments.filter((a) => a.branch_code === branchFilter);
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredAppointments = data.appointments.filter((a) => {
+    const matchBranch = branchFilter === "ALL" || a.branch_code === branchFilter;
+    const matchSearch =
+      !q ||
+      a.patient_name.toLowerCase().includes(q) ||
+      a.patient_code.toLowerCase().includes(q) ||
+      a.doctor_name.toLowerCase().includes(q) ||
+      a.procedure.toLowerCase().includes(q);
+    return matchBranch && matchSearch;
+  });
+
+  const filteredClaims = data.claims.filter((c) => {
+    const matchStatus =
+      claimFilter === "ALL" ||
+      (claimFilter === "ACTION_NEEDED" && c.status === "AWAITING_TPA_APPROVAL") ||
+      (claimFilter === "FORWARDED" &&
+        (c.status === "FORWARDED_TO_INSURER" || c.status === "PRE_AUTH_APPROVED")) ||
+      (claimFilter === "SETTLED" && c.status === "CLAIM_SETTLED");
+    const matchSearch =
+      !q ||
+      c.patient_name.toLowerCase().includes(q) ||
+      c.claim_ref.toLowerCase().includes(q) ||
+      c.insurer_name.toLowerCase().includes(q);
+    return matchStatus && matchSearch;
+  });
 
   const selectedPatient =
     data.patients.find((p) => p.id === selectedPatientId) || data.patients[0];
@@ -184,6 +210,42 @@ export default function StaffDashboard({
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
           Live Sync
         </span>
+      </div>
+
+      {/* Search & Quick Filter Strip */}
+      <div className="px-4 py-2 bg-white border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search patient, UHID, doctor, claim ref, or insurer..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+          />
+        </div>
+        {activeTab === "claims" && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {[
+              { id: "ALL", label: "All Claims" },
+              { id: "ACTION_NEEDED", label: "Needs TPA" },
+              { id: "FORWARDED", label: "Forwarded" },
+              { id: "SETTLED", label: "Settled" },
+            ].map((f) => (
+              <button
+                key={f.id}
+                onClick={() => setClaimFilter(f.id)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition ${
+                  claimFilter === f.id
+                    ? "bg-[#0F4C5C] text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Tab Body */}
@@ -299,7 +361,12 @@ export default function StaffDashboard({
         {/* TAB 2: TPA & REIMBURSEMENT DESK */}
         {activeTab === "claims" && (
           <div className="space-y-3">
-            {data.claims.map((c) => {
+            {filteredClaims.length === 0 ? (
+              <div className="p-8 text-center border border-dashed border-slate-300 rounded-xl text-xs text-slate-500">
+                No claims match your current filter.
+              </div>
+            ) : (
+              filteredClaims.map((c) => {
               const missingDocs = c.documents.filter((d) => d.status === "MISSING");
               return (
                 <div
@@ -416,7 +483,7 @@ export default function StaffDashboard({
                   </div>
                 </div>
               );
-            })}
+            }))}
           </div>
         )}
 

@@ -1,19 +1,27 @@
-"""TPA HITL Verification, Insurer Portal Autofill Forwarding, Settlement & Real-Time WhatsApp Push."""
+"""TPA HITL Verification, Doc Verification Toggle, Insurer Autofill Forwarding, PDF Dossier & WhatsApp Push."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
 from app.db.database import get_db
-from app.db.models import Claim, StatusEvent
+from app.db.models import Claim, ClaimDoc, StaffUser, StatusEvent
 from app.graph.workflow import resume_carepilot_hitl
+from app.rules.insurance_rules import audit_claim_documents
+from app.services.auth import (
+    create_dossier_access_token,
+    get_current_staff,
+    verify_dossier_access_token,
+    verify_signed_token,
+)
 from app.services.insurer_autofill import (
     INSURER_PORTAL_DIRECTORY,
     generate_insurer_autofill_payload,
@@ -23,6 +31,7 @@ from app.services.pdf_dossier import generate_claim_dossier_pdf
 from app.services.whatsapp_service import send_whatsapp_cloud_message
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
+optional_bearer = HTTPBearer(auto_error=False)
 
 
 class HitlDecisionRequest(BaseModel):
@@ -58,19 +67,84 @@ def _build_claim_autofill(claim: Claim, portal_code: str) -> Dict[str, Any]:
     )
 
 
+@router.post("/{claim_id}/docs/{doc_id}/toggle")
+async def toggle_claim_document(
+    claim_id: int,
+    doc_id: int,
+    db: Session = Depends(get_db),
+    staff: StaffUser = Depends(get_current_staff),
+) -> Dict[str, Any]:
+    """Allow authenticated TPA staff to mark a missing doc as received (PRESENT) or MISSING."""
+    claim = db.query(Claim).filter(Claim.id == claim_id).first()
+    if not claim:
+        raise HTTPException(status_code=404, detail="Claim not found.")
+    doc = db.query(ClaimDoc).filter(ClaimDoc.id == doc_id, ClaimDoc.claim_id == claim_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Claim document not found.")
+
+    now = datetime.now(timezone.utc)
+    if doc.status == "PRESENT":
+        doc.status = "MISSING"
+        doc.extracted_summary = "Marked missing by TPA staff"
+        doc.uploaded_at = None
+    else:
+        doc.status = "PRESENT"
+        doc.extracted_summary = f"Verified by {staff.full_name}"
+        doc.uploaded_at = now
+
+    db.flush()
+    present_docs = [d.doc_type for d in claim.documents if d.status == "PRESENT"]
+    audit = audit_claim_documents(claim.procedure_type, present_docs)
+    claim.readiness_score_pct = audit["readiness_score_pct"]
+    claim.tpa_notes = "; ".join(audit["rejection_risk_alerts"]) or "All mandatory documents verified — ready to forward."
+    portal_code = claim.insurer_portal_code or resolve_portal_code(claim.insurer_name)
+    claim.autofill_payload = _build_claim_autofill(claim, portal_code)
+
+    if claim.patient:
+        db.add(
+            StatusEvent(
+                patient_id=claim.patient_id,
+                stage=claim.patient.current_stage,
+                title=f"Doc Updated ({claim.claim_ref}): {doc.doc_type}",
+                detail=f"Marked {doc.status} by {staff.full_name}. Readiness: {claim.readiness_score_pct}%.",
+                actor=f"{staff.full_name} ({staff.role})",
+            )
+        )
+    db.commit()
+
+    if claim.patient and doc.status == "PRESENT":
+        wa_msg = (
+            f"**Document Verified ({claim.claim_ref}):**\n"
+            f"Eye7 TPA Desk ne aapka **{doc.doc_type}** verify kar liya hai. "
+            f"Ab aapki claim readiness **{claim.readiness_score_pct}%** hai!"
+        )
+        persist_chat_message(
+            db,
+            patient_id=claim.patient_id,
+            thread_id=claim.thread_id or f"sim_{claim.patient_id}",
+            sender="staff_push",
+            channel="whatsapp_push",
+            text=wa_msg,
+            dossier_url=f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}",
+        )
+
+    return {
+        "claim_id": claim.id,
+        "doc_id": doc.id,
+        "doc_status": doc.status,
+        "readiness_score_pct": claim.readiness_score_pct,
+        "tpa_notes": claim.tpa_notes,
+    }
+
+
 @router.post("/{claim_id}/hitl")
 async def submit_hitl_decision(
     claim_id: int,
     req: HitlDecisionRequest,
     db: Session = Depends(get_db),
+    staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
-    """
-    HITL TPA Decision & Insurer Portal Autofill Forwarding:
-    - FORWARD_TO_INSURER / APPROVED: Autofills target insurer portal packet, forwards claim, pushes live WhatsApp update.
-    - PRE_AUTH_APPROVED: Marks insurer pre-auth approved, pushes live WhatsApp update.
-    - CLAIM_SETTLED: Marks claim settled (Stage 7/7), pushes live WhatsApp update.
-    - REJECTED: Holds claim for missing docs, notifies patient on WhatsApp.
-    """
+    """Authenticated HITL TPA Decision & Insurer Portal Autofill Forwarding."""
     claim = db.query(Claim).filter(Claim.id == claim_id).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found.")
@@ -94,11 +168,11 @@ async def submit_hitl_decision(
         event_title = f"HITL Forwarded Autofill Packet -> {portal_meta['portal_name']}"
         wa_msg = (
             f"**Real-Time Claim Update ({claim.claim_ref}):**\n"
-            f"Hamare Eye7 TPA Coordinator ne aapki details verify karke **auto-filled claim packet** seedha **{portal_meta['portal_name']}** "
+            f"Hamare Eye7 TPA Coordinator ({staff.full_name}) ne aapki details verify karke **auto-filled claim packet** seedha **{portal_meta['portal_name']}** "
             f"(ROHINI ID: {portal_meta['rohini_hospital_id']}) par forward kar diya hai.\n"
             f"• **Claimed Insurer Share:** ₹{claim.estimated_insurer_share_inr:,}\n"
             f"• **Status:** Forwarded to Insurer ({portal_meta['settlement_sla']})\n"
-            "Jaise hi insurance company se approval aayega, aapko yahin WhatsApp par real-time update milega!"
+            "Jaise hi insurance company se approval aayega, aapko yahin WhatsApp par live update milega!"
         )
     elif raw_dec == "PRE_AUTH_APPROVED":
         claim.status = "PRE_AUTH_APPROVED"
@@ -146,15 +220,15 @@ async def submit_hitl_decision(
                 stage=new_stage,
                 title=event_title,
                 detail=req.tpa_notes or wa_msg.split("\n")[1],
-                actor="Eye7 TPA Coordinator (HITL)",
+                actor=f"{staff.full_name} ({staff.role})",
             )
         )
 
     db.commit()
 
-    # Push Real-Time WhatsApp status update to DB chat thread + Meta Cloud API
     if claim.patient:
         tid = claim.thread_id or f"sim_{claim.patient_id}"
+        signed_dossier = f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}"
         persist_chat_message(
             db,
             patient_id=claim.patient_id,
@@ -163,7 +237,7 @@ async def submit_hitl_decision(
             channel="whatsapp_push",
             text=wa_msg,
             quick_replies=["Download Claim Dossier PDF", "View My 7-Stage Status"],
-            dossier_url=f"/api/claims/{claim.id}/dossier.pdf",
+            dossier_url=signed_dossier,
         )
         await send_whatsapp_cloud_message(claim.patient.phone, wa_msg)
 
@@ -188,8 +262,30 @@ async def submit_hitl_decision(
 
 
 @router.get("/{claim_id}/dossier.pdf")
-def download_claim_dossier_pdf(claim_id: int, db: Session = Depends(get_db)) -> Response:
-    """Generate and return the ReportLab Claim Readiness & Reimbursement Packet PDF."""
+def download_claim_dossier_pdf(
+    claim_id: int,
+    access_token: Optional[str] = Query(None),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_bearer),
+    db: Session = Depends(get_db),
+) -> Response:
+    """
+    Generate and return the ReportLab Claim Readiness & Reimbursement Packet PDF.
+    Requires either authenticated Staff Bearer token OR claim-scoped signed access_token.
+    """
+    authorized = False
+    if credentials and credentials.credentials:
+        staff_payload = verify_signed_token(credentials.credentials)
+        if staff_payload and staff_payload.get("scope") == "staff":
+            authorized = True
+    if not authorized and access_token and verify_dossier_access_token(access_token, claim_id):
+        authorized = True
+
+    if not authorized:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to download Claim Dossier PDF.",
+        )
+
     claim = db.query(Claim).filter(Claim.id == claim_id).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found.")

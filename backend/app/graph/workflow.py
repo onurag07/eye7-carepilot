@@ -109,7 +109,12 @@ def run_carepilot_turn(initial_state: Dict[str, Any], thread_id: str) -> Dict[st
             claim_id = intr.get("claim_id")
             readiness = intr.get("readiness_score_pct", 0)
             values["claim_id"] = claim_id
-            values["dossier_url"] = f"/api/claims/{claim_id}/dossier.pdf" if claim_id else None
+            if claim_id:
+                from app.services.auth import create_dossier_access_token
+
+                values["dossier_url"] = f"/api/claims/{claim_id}/dossier.pdf?access_token={create_dossier_access_token(claim_id)}"
+            else:
+                values["dossier_url"] = None
             values["hitl_status"] = "AWAITING_TPA_APPROVAL"
             values["reply_text"] = (
                 f"**Insurance Pre-Check Complete ({claim_ref})**\n"

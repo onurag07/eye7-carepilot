@@ -13,8 +13,10 @@ from app.db.models import (
     ClaimDoc,
     Doctor,
     Patient,
+    StaffUser,
     StatusEvent,
 )
+from app.services.auth import hash_password
 from app.rules.insurance_rules import (
     MANDATORY_OPHTHALMOLOGY_DOCS,
     audit_claim_documents,
@@ -23,8 +25,42 @@ from app.rules.insurance_rules import (
 )
 
 
+def seed_staff_users(db: Session) -> None:
+    """Idempotently seed synthetic Eye7 hospital/TPA staff accounts."""
+    if db.query(StaffUser).count() > 0:
+        return
+    default_pw = hash_password("Eye7@2026")
+    staff_rows = [
+        StaffUser(
+            email="tpa@eye7.in",
+            full_name="Ananya Gupta",
+            role="TPA_COORDINATOR",
+            branch_code="LAJPAT_NAGAR",
+            password_hash=default_pw,
+        ),
+        StaffUser(
+            email="doctor@eye7.in",
+            full_name="Dr. Rahil Chaudhary",
+            role="ON_CALL_MD",
+            branch_code="LAJPAT_NAGAR",
+            password_hash=default_pw,
+        ),
+        StaffUser(
+            email="admin@eye7.in",
+            full_name="Vikram Malhotra",
+            role="ADMIN",
+            branch_code="ALL",
+            password_hash=default_pw,
+        ),
+    ]
+    for s in staff_rows:
+        db.add(s)
+    db.commit()
+
+
 def seed_database(db: Session) -> None:
-    """Seed Eye7 branches, doctors, and synthetic patients idempotently."""
+    """Seed Eye7 branches, doctors, synthetic patients, and staff accounts idempotently."""
+    seed_staff_users(db)
     if db.query(Branch).count() > 0:
         return
 

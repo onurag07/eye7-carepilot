@@ -12,7 +12,7 @@ import {
   Sparkles,
   UserCheck,
 } from "lucide-react";
-import { getFullApiUrl, PatientItem } from "@/lib/api";
+import { getFullApiUrl, PublicPatientItem } from "@/lib/api";
 
 export interface ChatBubble {
   id: string;
@@ -26,7 +26,7 @@ export interface ChatBubble {
 }
 
 interface WhatsAppSimProps {
-  patients: PatientItem[];
+  patients: PublicPatientItem[];
   selectedPatientId: number | null;
   onSelectPatient: (id: number | null) => void;
   messages: ChatBubble[];
@@ -292,6 +292,29 @@ export default function WhatsAppSim({
           </div>
         )}
         <div ref={messagesEndRef} />
+      </div>
+
+      {/* Guided Frontend User Quick-Start Strip */}
+      <div className="bg-white border-t border-slate-200 px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+        <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider shrink-0">
+          Quick Ask:
+        </span>
+        {[
+          { label: "Book Slot", msg: "I want to book an eye consultation appointment" },
+          { label: "Check Insurance", msg: "Yes, I have a health insurance policy and want to check eligibility" },
+          { label: "Track Status", msg: "Please show my 7-stage status and claim update" },
+          { label: "Urgent Red-Flag", msg: "Meri aankh mein bahut lal aur severe pain ho raha hai" },
+        ].map((chip) => (
+          <button
+            key={chip.label}
+            type="button"
+            disabled={sending}
+            onClick={() => onSendMessage(chip.msg)}
+            className="shrink-0 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-[#0F4C5C] border border-slate-200 text-[11px] font-medium transition cursor-pointer"
+          >
+            {chip.label}
+          </button>
+        ))}
       </div>
 
       {/* Composer */}

@@ -4,12 +4,18 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   DashboardSummary,
   fetchChatHistory,
+  fetchCurrentStaff,
   fetchDashboardSummary,
+  fetchPublicPatients,
+  logoutStaff,
+  PublicPatientItem,
   sendChatMessage,
+  StaffProfile,
   uploadChatDocument,
 } from "@/lib/api";
 import StaffDashboard, { DashboardTab } from "@/components/StaffDashboard";
-import TopPitchBar, { DemoScenario } from "@/components/TopPitchBar";
+import StaffLoginCard from "@/components/StaffLoginCard";
+import TopPitchBar, { DemoScenario, ViewMode } from "@/components/TopPitchBar";
 import WhatsAppSim, { ChatBubble } from "@/components/WhatsAppSim";
 
 function nowTime(): string {
@@ -22,7 +28,7 @@ const WELCOME_MSG: ChatBubble = {
   text:
     "Namaste! Main **Eye7 CarePilot** hoon.\n" +
     "Aap mujhse Delhi-NCR ke 6 Eye7 centres par appointment book kar sakte hain, LASIK/Cataract insurance eligibility check kar sakte hain, ya post-op care ke baare mein pooch sakte hain.\n\n" +
-    "• Type **Hi** for guided multi-turn triage, or tap any **90s Pitch Trigger** above.",
+    "• Use **Quick Ask** below, type **Hi**, or tap any **Pitch Scenario** above!",
   timestamp: nowTime(),
   quickReplies: [
     "Book LASIK Appointment",
@@ -32,16 +38,33 @@ const WELCOME_MSG: ChatBubble = {
 };
 
 export default function HomePage() {
+  const [staff, setStaff] = useState<StaffProfile | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<ViewMode>("split");
+
+  const [publicPatients, setPublicPatients] = useState<PublicPatientItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null);
   const [activeTab, setActiveTab] = useState<DashboardTab>("appointments");
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
-  const [staffRole, setStaffRole] = useState<"TPA Coordinator" | "On-Call MD">("TPA Coordinator");
   const [dpdpConsent, setDpdpConsent] = useState<boolean>(true);
   const [messages, setMessages] = useState<ChatBubble[]>([WELCOME_MSG]);
   const [sending, setSending] = useState<boolean>(false);
   const [pulseSync, setPulseSync] = useState<boolean>(false);
   const hasInitializedPatient = useRef<boolean>(false);
+
+  const loadPublicPatients = useCallback(async () => {
+    try {
+      const list = await fetchPublicPatients();
+      setPublicPatients(list);
+      if (!hasInitializedPatient.current && list.length > 0) {
+        hasInitializedPatient.current = true;
+        setSelectedPatientId(list[0].id);
+      }
+    } catch (err) {
+      console.error("Failed to fetch public patients:", err);
+    }
+  }, []);
 
   const loadChatForPatient = useCallback(async (ptId: number | null) => {
     if (!ptId) return;
@@ -68,36 +91,57 @@ export default function HomePage() {
     }
   }, []);
 
-  const loadDashboard = useCallback(async (triggerPulse = false) => {
-    try {
-      const summary = await fetchDashboardSummary();
-      setDashboard(summary);
-      if (!hasInitializedPatient.current && summary.patients.length > 0) {
-        hasInitializedPatient.current = true;
-        setSelectedPatientId(summary.patients[0].id);
+  const loadDashboard = useCallback(
+    async (triggerPulse = false) => {
+      if (!staff) return;
+      try {
+        const summary = await fetchDashboardSummary();
+        setDashboard(summary);
+        if (triggerPulse) {
+          setPulseSync(true);
+          setTimeout(() => setPulseSync(false), 1200);
+        }
+      } catch (err: unknown) {
+        if (err instanceof Error && err.message === "UNAUTHORIZED") {
+          setStaff(null);
+          setDashboard(null);
+        } else {
+          console.error("Failed to fetch dashboard:", err);
+        }
       }
-      if (triggerPulse) {
-        setPulseSync(true);
-        setTimeout(() => setPulseSync(false), 1200);
-      }
-    } catch (err) {
-      console.error("Failed to fetch dashboard:", err);
-    }
-  }, []);
+    },
+    [staff]
+  );
+
+  // Check existing staff session & load public patient switcher on mount
+  useEffect(() => {
+    (async () => {
+      await loadPublicPatients();
+      const me = await fetchCurrentStaff();
+      setStaff(me);
+      setAuthChecked(true);
+    })();
+  }, [loadPublicPatients]);
 
   useEffect(() => {
-    loadDashboard(false);
-  }, [loadDashboard]);
+    if (staff) {
+      loadDashboard(false);
+    }
+  }, [staff, loadDashboard]);
 
+  // Real-time poll for WhatsApp history & authenticated Staff Dashboard
   useEffect(() => {
     const interval = setInterval(() => {
-      loadDashboard(false);
+      loadPublicPatients();
+      if (staff) {
+        loadDashboard(false);
+      }
       if (selectedPatientId !== null) {
         loadChatForPatient(selectedPatientId);
       }
     }, 3500);
     return () => clearInterval(interval);
-  }, [loadDashboard, loadChatForPatient, selectedPatientId]);
+  }, [staff, loadDashboard, loadPublicPatients, loadChatForPatient, selectedPatientId]);
 
   const handleSelectPatient = (id: number | null) => {
     hasInitializedPatient.current = true;
@@ -126,7 +170,7 @@ export default function HomePage() {
     setSending(true);
 
     try {
-      const pt = dashboard?.patients.find((p) => p.id === ptId);
+      const pt = publicPatients.find((p) => p.id === ptId);
       const res = await sendChatMessage({
         patient_id: ptId ?? undefined,
         sender_phone: pt?.phone || `+91981100${Math.floor(1000 + Math.random() * 8999)}`,
@@ -153,7 +197,8 @@ export default function HomePage() {
       else if (res.route === "insurance_claim") setActiveTab("claims");
       else if (res.route === "triage_booking" && res.appointment_id) setActiveTab("appointments");
 
-      await loadDashboard(true);
+      await loadPublicPatients();
+      if (staff) await loadDashboard(true);
       if (resolvedId) await loadChatForPatient(resolvedId);
     } catch (err) {
       setMessages((prev) => [
@@ -183,7 +228,7 @@ export default function HomePage() {
     setSending(true);
 
     try {
-      const pt = dashboard?.patients.find((p) => p.id === selectedPatientId);
+      const pt = publicPatients.find((p) => p.id === selectedPatientId);
       const formData = new FormData();
       formData.append("file", file);
       if (selectedPatientId) formData.append("patient_id", String(selectedPatientId));
@@ -197,7 +242,8 @@ export default function HomePage() {
       const res = await uploadChatDocument(formData);
       if (res.patient_id) setSelectedPatientId(res.patient_id);
       setActiveTab("claims");
-      await loadDashboard(true);
+      await loadPublicPatients();
+      if (staff) await loadDashboard(true);
       await loadChatForPatient(res.patient_id || selectedPatientId);
     } finally {
       setSending(false);
@@ -209,7 +255,7 @@ export default function HomePage() {
     setActiveTab(scenario.targetTab);
     setDpdpConsent(true);
 
-    const matchedPt = dashboard?.patients.find((p) =>
+    const matchedPt = publicPatients.find((p) =>
       p.name.toLowerCase().includes(scenario.patientName.toLowerCase())
     );
     const targetId = matchedPt?.id ?? selectedPatientId;
@@ -219,10 +265,16 @@ export default function HomePage() {
   };
 
   const handleStaffRefresh = async () => {
-    await loadDashboard(true);
-    if (selectedPatientId) {
+    if (staff) await loadDashboard(true);
+    if (selectedPatientId !== null) {
       await loadChatForPatient(selectedPatientId);
     }
+  };
+
+  const handleLogout = () => {
+    logoutStaff();
+    setStaff(null);
+    setDashboard(null);
   };
 
   return (
@@ -231,40 +283,64 @@ export default function HomePage() {
         kpis={dashboard?.kpis}
         activeScenarioId={activeScenarioId}
         onRunScenario={handleRunScenario}
-        staffRole={staffRole}
-        onToggleRole={() =>
-          setStaffRole((r) => (r === "TPA Coordinator" ? "On-Call MD" : "TPA Coordinator"))
-        }
+        staff={staff}
+        onLogout={handleLogout}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
       />
 
       <main className="flex-1 min-h-0 max-w-[1640px] w-full mx-auto p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-        {/* Left Pane (~42% width -> 5 cols) */}
-        <div className="lg:col-span-5 min-h-0 flex flex-col">
-          <WhatsAppSim
-            patients={dashboard?.patients || []}
-            selectedPatientId={selectedPatientId}
-            onSelectPatient={handleSelectPatient}
-            messages={messages}
-            sending={sending}
-            dpdpConsent={dpdpConsent}
-            onToggleDpdpConsent={() => setDpdpConsent((c) => !c)}
-            onSendMessage={(txt, sample) => handleSendMessage(txt, sample)}
-            onUploadFile={handleUploadFile}
-          />
-        </div>
+        {/* Patient WhatsApp Simulator Pane */}
+        {viewMode !== "staff" && (
+          <div
+            className={`${
+              viewMode === "patient" ? "lg:col-span-8 lg:col-start-3" : "lg:col-span-5"
+            } min-h-0 flex flex-col`}
+          >
+            <WhatsAppSim
+              patients={publicPatients}
+              selectedPatientId={selectedPatientId}
+              onSelectPatient={handleSelectPatient}
+              messages={messages}
+              sending={sending}
+              dpdpConsent={dpdpConsent}
+              onToggleDpdpConsent={() => setDpdpConsent((c) => !c)}
+              onSendMessage={(txt, sample) => handleSendMessage(txt, sample)}
+              onUploadFile={handleUploadFile}
+            />
+          </div>
+        )}
 
-        {/* Right Pane (~58% width -> 7 cols) */}
-        <div className="lg:col-span-7 min-h-0 flex flex-col">
-          <StaffDashboard
-            data={dashboard}
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            selectedPatientId={selectedPatientId}
-            onSelectPatient={handleSelectPatient}
-            onRefresh={handleStaffRefresh}
-            pulseSync={pulseSync}
-          />
-        </div>
+        {/* Staff & TPA Command Center Pane (Protected by Login Gate) */}
+        {viewMode !== "patient" && (
+          <div
+            className={`${
+              viewMode === "staff" ? "lg:col-span-10 lg:col-start-2" : "lg:col-span-7"
+            } min-h-0 flex flex-col`}
+          >
+            {!authChecked ? (
+              <section className="flex-1 bg-white rounded-2xl border border-slate-200 p-8 flex items-center justify-center text-sm text-slate-500">
+                Verifying staff session...
+              </section>
+            ) : !staff ? (
+              <StaffLoginCard
+                onLoggedIn={(loggedStaff) => {
+                  setStaff(loggedStaff);
+                }}
+              />
+            ) : (
+              <StaffDashboard
+                data={dashboard}
+                activeTab={activeTab}
+                onTabChange={setActiveTab}
+                selectedPatientId={selectedPatientId}
+                onSelectPatient={handleSelectPatient}
+                onRefresh={handleStaffRefresh}
+                pulseSync={pulseSync}
+              />
+            )}
+          </div>
+        )}
       </main>
     </div>
   );

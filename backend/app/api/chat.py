@@ -86,6 +86,23 @@ def persist_chat_message(
     return msg
 
 
+@router.get("/patients/public")
+def list_public_patients(db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Minimal patient selector info for WhatsApp Simulator (no private claims/medical details)."""
+    patients = db.query(Patient).order_by(Patient.id.asc()).all()
+    return {
+        "patients": [
+            {
+                "id": p.id,
+                "patient_code": p.patient_code,
+                "name": p.name,
+                "phone": p.phone,
+            }
+            for p in patients
+        ]
+    }
+
+
 @router.get("/chat/history/{patient_id}")
 def get_chat_history(patient_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
     """Return persistent WhatsApp / Simulator messages (including real-time staff push updates)."""

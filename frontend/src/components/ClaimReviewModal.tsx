@@ -17,6 +17,7 @@ import {
   HitlDecisionType,
   InsurerPortalInfo,
   submitClaimHitl,
+  toggleClaimDoc,
 } from "@/lib/api";
 
 interface ClaimReviewModalProps {
@@ -35,11 +36,15 @@ export default function ClaimReviewModal({
   const [notes, setNotes] = useState("");
   const [portalCode, setPortalCode] = useState("STAR_HEALTH");
   const [submitting, setSubmitting] = useState(false);
+  const [localDocs, setLocalDocs] = useState(claim?.documents || []);
+  const [localReadiness, setLocalReadiness] = useState(claim?.readiness_score_pct ?? 0);
 
   useEffect(() => {
     if (claim?.insurer_portal_code) {
       setPortalCode(claim.insurer_portal_code);
     }
+    setLocalDocs(claim?.documents || []);
+    setLocalReadiness(claim?.readiness_score_pct ?? 0);
     setNotes("");
   }, [claim]);
 
@@ -47,6 +52,20 @@ export default function ClaimReviewModal({
 
   const selectedPortal = portals.find((p) => p.code === portalCode) || portals[0];
   const autofillFields = claim.autofill_payload?.form_fields || {};
+
+  const handleToggleDoc = async (docId: number) => {
+    setSubmitting(true);
+    try {
+      const updated = await toggleClaimDoc(claim.id, docId);
+      setLocalDocs((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, status: updated.doc_status } : d))
+      );
+      setLocalReadiness(updated.readiness_score_pct);
+      onActionComplete();
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleDecision = async (decision: HitlDecisionType) => {
     setSubmitting(true);
@@ -154,7 +173,7 @@ export default function ClaimReviewModal({
           <div>
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-                7-Point Ophthalmology Document Checklist ({claim.readiness_score_pct}% Ready)
+                7-Point Ophthalmology Document Checklist ({localReadiness}% Ready)
               </h4>
               <a
                 href={getFullApiUrl(claim.dossier_url)}
@@ -167,10 +186,10 @@ export default function ClaimReviewModal({
               </a>
             </div>
             <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
-              {claim.documents.map((doc) => {
+              {localDocs.map((doc) => {
                 const ok = doc.status === "PRESENT";
                 return (
-                  <div key={doc.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                  <div key={doc.id} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
                       {ok ? (
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -181,13 +200,23 @@ export default function ClaimReviewModal({
                         {doc.doc_type}
                       </span>
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                        ok ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
-                      }`}
-                    >
-                      {doc.status}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          ok ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"
+                        }`}
+                      >
+                        {doc.status}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => handleToggleDoc(doc.id)}
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {ok ? "Undo" : "Mark Received"}
+                      </button>
+                    </div>
                   </div>
                 );
               })}

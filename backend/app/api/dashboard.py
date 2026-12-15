@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
 from app.db.database import get_db
-from app.db.models import Appointment, Branch, Claim, Escalation, Patient
+from app.db.models import Appointment, Branch, Claim, Escalation, Patient, StaffUser
 from app.rules.insurance_rules import evaluate_sla_status
+from app.services.auth import create_dossier_access_token, get_current_staff
 from app.services.insurer_autofill import (
     INSURER_PORTAL_DIRECTORY,
     generate_insurer_autofill_payload,
@@ -56,7 +57,10 @@ def _ensure_autofill_dict(c: Claim) -> Dict[str, Any]:
 
 
 @router.get("/summary")
-def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def get_dashboard_summary(
+    db: Session = Depends(get_db),
+    _staff: StaffUser = Depends(get_current_staff),
+) -> Dict[str, Any]:
     """Return all live KPIs, Insurer Portal directory, and 4-tab Staff Command Center data."""
     branches = db.query(Branch).order_by(Branch.id).all()
     appointments = db.query(Appointment).order_by(Appointment.id.desc()).all()
@@ -133,7 +137,7 @@ def get_dashboard_summary(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "insurer_portal_code": c.insurer_portal_code or resolve_portal_code(c.insurer_name),
                 "autofill_payload": _ensure_autofill_dict(c),
                 "sla": evaluate_sla_status(c.sla_deadline, c.sla_type),
-                "dossier_url": f"/api/claims/{c.id}/dossier.pdf",
+                "dossier_url": f"/api/claims/{c.id}/dossier.pdf?access_token={create_dossier_access_token(c.id)}",
                 "documents": [
                     {
                         "id": d.id,
@@ -195,6 +199,7 @@ async def resolve_escalation(
     escalation_id: int,
     req: EscalationActionRequest,
     db: Session = Depends(get_db),
+    _staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
     """Acknowledge & assign On-Call Ophthalmologist + push real-time WhatsApp update."""
     esc = db.query(Escalation).filter(Escalation.id == escalation_id).first()

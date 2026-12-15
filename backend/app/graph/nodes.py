@@ -27,6 +27,7 @@ from app.rules.insurance_rules import (
     evaluate_lasik_eligibility,
 )
 from app.rules.pii_guard import check_dpdp_consent, mask_pii, mask_policy_number
+from app.services.auth import create_dossier_access_token
 from app.services.insurer_autofill import generate_insurer_autofill_payload, resolve_portal_code
 
 RED_FLAG_PATTERNS = [
@@ -877,7 +878,7 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
             )
             db.commit()
 
-        dossier_url = f"/api/claims/{claim.id}/dossier.pdf"
+        dossier_url = f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}"
         missing_str = ", ".join(audit["missing_docs"][:3]) if audit["missing_docs"] else "None"
         risk_str = f"\n• **Rejection Risk Alert:** {audit['rejection_risk_alerts'][0]}" if audit["rejection_risk_alerts"] else ""
 
@@ -943,7 +944,11 @@ def patient_status_agent(state: CarePilotState) -> Dict[str, Any]:
         )
         stage = patient.current_stage or "Enquiry"
         idx = STAGE_ORDER.index(stage) + 1 if stage in STAGE_ORDER else 1
-        dossier_url = f"/api/claims/{latest_claim.id}/dossier.pdf" if latest_claim else None
+        dossier_url = (
+            f"/api/claims/{latest_claim.id}/dossier.pdf?access_token={create_dossier_access_token(latest_claim.id)}"
+            if latest_claim
+            else None
+        )
 
         if latest_claim:
             claim_line = f"• **Latest Claim ({latest_claim.claim_ref}):** Status = **{latest_claim.status}** ({latest_claim.insurer_name})\n"
