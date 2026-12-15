@@ -12,7 +12,7 @@ import {
   Sparkles,
   UserCheck,
 } from "lucide-react";
-import { getFullApiUrl, PublicPatientItem } from "@/lib/api";
+import { getFullApiUrl, PublicPatientItem, TenantBranding } from "@/lib/api";
 
 export interface ChatBubble {
   id: string;
@@ -26,6 +26,7 @@ export interface ChatBubble {
 }
 
 interface WhatsAppSimProps {
+  branding?: TenantBranding | null;
   patients: PublicPatientItem[];
   selectedPatientId: number | null;
   onSelectPatient: (id: number | null) => void;
@@ -72,6 +73,7 @@ function FormattedWhatsAppText({ text }: { text: string }) {
 }
 
 export default function WhatsAppSim({
+  branding,
   patients,
   selectedPatientId,
   onSelectPatient,
@@ -112,14 +114,17 @@ export default function WhatsAppSim({
   return (
     <section className="flex flex-col flex-1 min-h-0 bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden h-[640px] lg:h-full">
       {/* Authentic Clinical WhatsApp Header */}
-      <div className="bg-[#0F4C5C] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+      <div
+        className="text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0"
+        style={{ backgroundColor: branding?.primary_color || "#0F4C5C" }}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-full bg-white/15 border border-teal-300/35 flex items-center justify-center font-bold text-xs text-white shrink-0">
-            E7
+            {(branding?.name || "E7").slice(0, 2).toUpperCase()}
           </div>
           <div className="min-w-0">
             <div className="font-semibold text-sm truncate">
-              Eye7 Eye Hospitals • CarePilot
+              {branding?.name || "Eye7 Eye Hospitals"} • CarePilot
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-emerald-200">
               <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />

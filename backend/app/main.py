@@ -11,6 +11,9 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.claims import router as claims_router
 from app.api.dashboard import router as dashboard_router
+from app.api.super_admin import router as super_admin_router
+from app.api.super_admin_auth import router as super_admin_auth_router
+from app.api.tpa_v1 import router as tpa_v1_router
 from app.api.whatsapp import router as whatsapp_router
 from app.config import get_settings
 from app.db.database import SessionLocal, close_pg_pool, init_db
@@ -51,6 +54,9 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(super_admin_auth_router)
+app.include_router(super_admin_router)
+app.include_router(tpa_v1_router)
 app.include_router(chat_router)
 app.include_router(whatsapp_router)
 app.include_router(dashboard_router)

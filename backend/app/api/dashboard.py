@@ -1,4 +1,4 @@
-"""Staff Command Center Dashboard APIs: KPIs, Branches, Appointments, Claims, Lifecycle, Escalations."""
+"""Tenant-Scoped Staff Command Center Dashboard APIs (Protected by Staff Auth + Active Tenant)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
+from app.api.deps import enforce_tenant_active
 from app.db.database import get_db
-from app.db.models import Appointment, Branch, Claim, Escalation, Patient, StaffUser
+from app.db.models import Appointment, Branch, Claim, Escalation, Patient, StaffUser, Tenant
 from app.rules.insurance_rules import evaluate_sla_status
 from app.services.auth import create_dossier_access_token, get_current_staff
 from app.services.insurer_autofill import (
@@ -18,6 +19,7 @@ from app.services.insurer_autofill import (
     generate_insurer_autofill_payload,
     resolve_portal_code,
 )
+from app.services.webhook_dispatcher import dispatch_hms_webhook
 from app.services.whatsapp_service import send_whatsapp_cloud_message
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -25,7 +27,7 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 class EscalationActionRequest(BaseModel):
     assigned_doctor: str = "Dr. Rahil Chaudhary (On-Call MD)"
-    status: str = "ACKNOWLEDGED"  # ACKNOWLEDGED | RESOLVED
+    status: str = "ACKNOWLEDGED"
 
 
 def _ensure_autofill_dict(c: Claim) -> Dict[str, Any]:
@@ -38,11 +40,11 @@ def _ensure_autofill_dict(c: Claim) -> Dict[str, Any]:
         portal_code=portal_code,
         claim_ref=c.claim_ref,
         patient_name=c.patient.name if c.patient else "Patient",
-        patient_code=c.patient.patient_code if c.patient else "EYE7-PT",
+        patient_code=c.patient.patient_code if c.patient else "PT",
         patient_age=c.patient.age if c.patient else 35,
-        branch_name=c.branch.name if c.branch else "Eye7 Lajpat Nagar",
+        branch_name=c.branch.name if c.branch else "Main Clinic Centre",
         procedure_type=c.procedure_type,
-        lens_tier=c.lens_tier or "Standard Eye7 Package",
+        lens_tier=c.lens_tier or "Standard Package",
         insurer_name=c.insurer_name,
         policy_number_masked=c.policy_number_masked,
         policy_inception_date=c.policy_inception_date or "N/A",
@@ -58,29 +60,32 @@ def _ensure_autofill_dict(c: Claim) -> Dict[str, Any]:
 
 @router.get("/summary")
 def get_dashboard_summary(
+    tenant: Tenant = Depends(enforce_tenant_active),
+    staff: StaffUser = Depends(get_current_staff),
     db: Session = Depends(get_db),
-    _staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
-    """Return all live KPIs, Insurer Portal directory, and 4-tab Staff Command Center data."""
-    branches = db.query(Branch).order_by(Branch.id).all()
-    appointments = db.query(Appointment).order_by(Appointment.id.desc()).all()
-    claims = db.query(Claim).order_by(Claim.id.desc()).all()
-    patients = db.query(Patient).order_by(Patient.id).all()
-    escalations = db.query(Escalation).order_by(Escalation.id.desc()).all()
+    """Return live KPIs and 4-tab Staff Command Center data strictly scoped to tenant."""
+    if staff.tenant_id != tenant.id:
+        raise HTTPException(status_code=403, detail="Staff token does not belong to this clinic tenant.")
+
+    branches = db.query(Branch).filter(Branch.tenant_id == tenant.id).order_by(Branch.id).all()
+    appointments = db.query(Appointment).filter(Appointment.tenant_id == tenant.id).order_by(Appointment.id.desc()).all()
+    claims = db.query(Claim).filter(Claim.tenant_id == tenant.id).order_by(Claim.id.desc()).all()
+    patients = db.query(Patient).filter(Patient.tenant_id == tenant.id).order_by(Patient.id).all()
+    escalations = db.query(Escalation).filter(Escalation.tenant_id == tenant.id).order_by(Escalation.id.desc()).all()
 
     open_escalations = [e for e in escalations if e.status == "OPEN"]
     pending_tpa = [c for c in claims if c.status in ("AWAITING_TPA_APPROVAL", "FORWARDED_TO_INSURER")]
 
     return {
+        "tenant_slug": tenant.slug,
         "kpis": {
             "avg_response_time": "<3s vs 12h Web Form",
             "active_appointments": len(appointments),
             "pending_tpa_reviews": len(pending_tpa),
             "clinical_alerts": len(open_escalations),
         },
-        "insurer_portals": [
-            {"code": code, **meta} for code, meta in INSURER_PORTAL_DIRECTORY.items()
-        ],
+        "insurer_portals": [{"code": code, **meta} for code, meta in INSURER_PORTAL_DIRECTORY.items()],
         "branches": [
             {
                 "id": b.id,
@@ -181,7 +186,7 @@ def get_dashboard_summary(
                 "patient_id": e.patient_id,
                 "patient_name": e.patient.name if e.patient else "N/A",
                 "patient_code": e.patient.patient_code if e.patient else "",
-                "branch_name": e.branch.name if e.branch else "Eye7 Emergency",
+                "branch_name": e.branch.name if e.branch else f"{tenant.name} Emergency",
                 "severity": e.severity,
                 "symptoms": e.symptoms,
                 "triage_summary": e.triage_summary,
@@ -198,11 +203,18 @@ def get_dashboard_summary(
 async def resolve_escalation(
     escalation_id: int,
     req: EscalationActionRequest,
+    tenant: Tenant = Depends(enforce_tenant_active),
+    staff: StaffUser = Depends(get_current_staff),
     db: Session = Depends(get_db),
-    _staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
-    """Acknowledge & assign On-Call Ophthalmologist + push real-time WhatsApp update."""
-    esc = db.query(Escalation).filter(Escalation.id == escalation_id).first()
+    """Acknowledge & assign On-Call Ophthalmologist + push WhatsApp + dispatch HMS webhook."""
+    if staff.tenant_id != tenant.id:
+        raise HTTPException(status_code=403, detail="Cross-tenant access denied.")
+    esc = (
+        db.query(Escalation)
+        .filter(Escalation.id == escalation_id, Escalation.tenant_id == tenant.id)
+        .first()
+    )
     if not esc:
         raise HTTPException(status_code=404, detail="Escalation not found.")
     esc.assigned_doctor = req.assigned_doctor
@@ -212,18 +224,26 @@ async def resolve_escalation(
     if esc.patient:
         wa_msg = (
             f"**Live Emergency Update ({esc.patient.name}):**\n"
-            f"Eye7 On-Call Ophthalmologist **{req.assigned_doctor}** ne aapka urgent alert accept kar liya hai aur aapse abhi connect kar rahe hain. "
-            "Emergency Helpline: **(011) 40 40 40 70**."
+            f"{tenant.name} On-Call Ophthalmologist **{req.assigned_doctor}** ne aapka urgent alert accept kar liya hai aur aapse abhi connect kar rahe hain. "
+            f"Emergency Helpline: **{tenant.helpline}**."
         )
         persist_chat_message(
             db,
+            tenant_id=tenant.id,
             patient_id=esc.patient_id,
-            thread_id=f"sim_{esc.patient_id}",
+            thread_id=f"sim_{tenant.slug}_{esc.patient_id}",
             sender="staff_push",
             channel="whatsapp_push",
             text=wa_msg,
             red_flag=True,
         )
         await send_whatsapp_cloud_message(esc.patient.phone, wa_msg)
+
+    await dispatch_hms_webhook(
+        db,
+        tenant,
+        "CLINICAL_ESCALATION_ACKNOWLEDGED",
+        {"escalation_id": esc.id, "assigned_doctor": esc.assigned_doctor, "status": esc.status},
+    )
 
     return {"id": esc.id, "status": esc.status, "assigned_doctor": esc.assigned_doctor}

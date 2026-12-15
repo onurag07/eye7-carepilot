@@ -1,4 +1,4 @@
-"""Meta WhatsApp Cloud API webhook endpoints (GET verification + POST inbound)."""
+"""Multi-Tenant Meta WhatsApp Cloud API webhook endpoints (GET verification + POST inbound)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
+from app.api.deps import consume_ai_quota, enforce_feature_flag, enforce_tenant_active
 from app.config import get_settings
 from app.db.database import get_db
-from app.db.models import Patient
+from app.db.models import Patient, Tenant
 from app.graph.workflow import run_carepilot_turn
 from app.services.whatsapp_service import parse_meta_webhook_payload, send_whatsapp_cloud_message
 
@@ -32,18 +33,30 @@ def verify_whatsapp_webhook(
 
 
 @router.post("/whatsapp")
-async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Process inbound WhatsApp messages through the exact same CarePilot LangGraph & persist history."""
+async def receive_whatsapp_webhook(
+    request: Request,
+    tenant: Tenant = Depends(enforce_tenant_active),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Process inbound WhatsApp messages scoped by tenant with feature-flag & quota checks."""
+    enforce_feature_flag(tenant, "enable_whatsapp_bot")
     payload = await request.json()
     messages = parse_meta_webhook_payload(payload)
     processed = []
 
     for msg in messages:
-        patient = db.query(Patient).filter(Patient.phone == msg.sender_phone).first()
+        consume_ai_quota(db, tenant, "whatsapp_webhook")
+        patient = (
+            db.query(Patient)
+            .filter(Patient.phone == msg.sender_phone, Patient.tenant_id == tenant.id)
+            .first()
+        )
         if not patient:
             count = db.query(Patient).count() + 101
+            prefix = tenant.slug.upper()[:4]
             patient = Patient(
-                patient_code=f"EYE7-WA-{count}",
+                tenant_id=tenant.id,
+                patient_code=f"{prefix}-WA-{count}",
                 name=f"WhatsApp Patient {msg.sender_phone[-4:]}",
                 phone=msg.sender_phone,
                 preferred_language="hinglish",
@@ -53,9 +66,10 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
             db.commit()
             db.refresh(patient)
 
-        tid = msg.thread_id or f"wa_{patient.id}"
+        tid = msg.thread_id or f"wa_{tenant.slug}_{patient.id}"
         persist_chat_message(
             db,
+            tenant_id=tenant.id,
             patient_id=patient.id,
             thread_id=tid,
             sender="patient",
@@ -67,6 +81,8 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
         result = run_carepilot_turn(
             {
                 "thread_id": tid,
+                "tenant_id": tenant.id,
+                "tenant_slug": tenant.slug,
                 "patient_id": patient.id,
                 "sender_phone": patient.phone,
                 "channel": "whatsapp_cloud",
@@ -82,6 +98,7 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
 
         persist_chat_message(
             db,
+            tenant_id=tenant.id,
             patient_id=patient.id,
             thread_id=tid,
             sender="bot",
@@ -95,6 +112,7 @@ async def receive_whatsapp_webhook(request: Request, db: Session = Depends(get_d
         dispatched = await send_whatsapp_cloud_message(msg.sender_phone, reply_text, quick_replies=quick_replies)
         processed.append(
             {
+                "tenant_slug": tenant.slug,
                 "phone": msg.sender_phone,
                 "patient_id": patient.id,
                 "route": result.get("route"),

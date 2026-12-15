@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db.database import get_db
-from app.db.models import StaffUser
+from app.db.models import StaffUser, Tenant
 
 security = HTTPBearer(auto_error=False)
 
@@ -120,5 +120,11 @@ def get_current_staff(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Staff account not found or inactive.",
+        )
+    tenant = db.query(Tenant).filter(Tenant.id == staff.tenant_id).first()
+    if tenant and str(tenant.status).upper() == "SUSPENDED":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant account is suspended",
         )
     return staff

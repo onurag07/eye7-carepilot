@@ -38,6 +38,8 @@ class TurnNLUExtraction(BaseModel):
 
 class CarePilotState(TypedDict, total=False):
     thread_id: str
+    tenant_id: int
+    tenant_slug: str
     patient_id: int
     sender_phone: str
     channel: str

@@ -1,8 +1,33 @@
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
 const STAFF_TOKEN_KEY = "eye7_staff_token";
 
+export interface TenantBranding {
+  id: number;
+  slug: string;
+  name: string;
+  tagline: string;
+  helpline: string;
+  city: string;
+  primary_color: string;
+  accent_color: string;
+  status: string;
+  plan_tier: string;
+}
+
+let activeTenantSlug = "eye7";
+
+export function setActiveTenantSlug(slug: string): void {
+  activeTenantSlug = (slug || "eye7").trim().toLowerCase();
+}
+
+export function getActiveTenantSlug(): string {
+  return activeTenantSlug;
+}
+
 export interface StaffProfile {
   id: number;
+  tenant_id?: number;
+  tenant_slug?: string;
   email: string;
   full_name: string;
   role: "TPA_COORDINATOR" | "ON_CALL_MD" | "ADMIN" | string;
@@ -202,9 +227,17 @@ export function setStaffToken(token: string | null): void {
   else window.localStorage.removeItem(STAFF_TOKEN_KEY);
 }
 
+function tenantHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    "X-Tenant-Slug": activeTenantSlug,
+    ...(extra || {}),
+  };
+}
+
 function authHeaders(extra?: Record<string, string>): Record<string, string> {
   const token = getStaffToken();
   return {
+    "X-Tenant-Slug": activeTenantSlug,
     ...(extra || {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
@@ -215,13 +248,21 @@ export function getFullApiUrl(path: string): string {
   return `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
+export async function fetchTenantBranding(slug: string): Promise<TenantBranding> {
+  const res = await fetch(`${API_BASE}/api/tenant/branding?clinic=${encodeURIComponent(slug)}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Clinic '${slug}' not found`);
+  return res.json();
+}
+
 export async function loginStaff(
   email: string,
   password: string
 ): Promise<{ access_token: string; staff: StaffProfile }> {
   const res = await fetch(`${API_BASE}/api/auth/login`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: tenantHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ email, password }),
   });
   if (!res.ok) {
@@ -245,6 +286,10 @@ export async function fetchCurrentStaff(): Promise<StaffProfile | null> {
     return null;
   }
   const data = await res.json();
+  if (data.staff?.tenant_slug && data.staff.tenant_slug !== activeTenantSlug) {
+    setStaffToken(null);
+    return null;
+  }
   return data.staff || null;
 }
 
@@ -253,7 +298,10 @@ export function logoutStaff(): void {
 }
 
 export async function fetchPublicPatients(): Promise<PublicPatientItem[]> {
-  const res = await fetch(`${API_BASE}/api/patients/public`, { cache: "no-store" });
+  const res = await fetch(`${API_BASE}/api/patients/public`, {
+    headers: tenantHeaders(),
+    cache: "no-store",
+  });
   if (!res.ok) return [];
   const data = await res.json();
   return data.patients || [];
@@ -264,7 +312,7 @@ export async function fetchDashboardSummary(): Promise<DashboardSummary> {
     headers: authHeaders(),
     cache: "no-store",
   });
-  if (res.status === 401) {
+  if (res.status === 401 || res.status === 403) {
     setStaffToken(null);
     throw new Error("UNAUTHORIZED");
   }
@@ -273,7 +321,10 @@ export async function fetchDashboardSummary(): Promise<DashboardSummary> {
 }
 
 export async function fetchChatHistory(patientId: number): Promise<PersistedChatMessage[]> {
-  const res = await fetch(`${API_BASE}/api/chat/history/${patientId}`, { cache: "no-store" });
+  const res = await fetch(`${API_BASE}/api/chat/history/${patientId}`, {
+    headers: tenantHeaders(),
+    cache: "no-store",
+  });
   if (!res.ok) return [];
   const data = await res.json();
   return data.messages || [];
@@ -290,16 +341,20 @@ export async function sendChatMessage(payload: {
 }): Promise<ChatResponse> {
   const res = await fetch(`${API_BASE}/api/chat`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: tenantHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`Chat failed: ${res.status}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Chat failed: ${res.status}`);
+  }
   return res.json();
 }
 
 export async function uploadChatDocument(formData: FormData): Promise<ChatResponse> {
   const res = await fetch(`${API_BASE}/api/chat/upload`, {
     method: "POST",
+    headers: tenantHeaders(),
     body: formData,
   });
   if (!res.ok) throw new Error(`Upload failed: ${res.status}`);

@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
@@ -11,11 +12,12 @@ import {
   Lock,
   LogOut,
   MessageSquare,
+  Shield,
   ShieldCheck,
   Sparkles,
   Users,
 } from "lucide-react";
-import { DashboardSummary, StaffProfile } from "@/lib/api";
+import { DashboardSummary, StaffProfile, TenantBranding } from "@/lib/api";
 
 export type ViewMode = "split" | "patient" | "staff";
 
@@ -66,6 +68,7 @@ export const PITCH_SCENARIOS: DemoScenario[] = [
 ];
 
 interface TopPitchBarProps {
+  branding: TenantBranding | null;
   kpis?: DashboardSummary["kpis"];
   activeScenarioId: string | null;
   onRunScenario: (scenario: DemoScenario) => void;
@@ -76,6 +79,7 @@ interface TopPitchBarProps {
 }
 
 export default function TopPitchBar({
+  branding,
   kpis,
   activeScenarioId,
   onRunScenario,
@@ -84,27 +88,32 @@ export default function TopPitchBar({
   viewMode,
   onViewModeChange,
 }: TopPitchBarProps) {
+  const clinicName = branding?.name || "Eye7 CarePilot";
+  const clinicTagline = branding?.tagline || "Delhi-NCR 6-Centre Ophthalmology Triage • IRDAI Deterministic TPA Co-Pilot";
+  const brandColor = branding?.primary_color || "#0F4C5C";
+
   return (
     <header className="bg-gradient-to-r from-[#0B1424] via-[#0F172A] to-[#0B2230] text-white border-b border-slate-800 shadow-md shrink-0">
       <div className="max-w-[1640px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Brand Identity */}
+        {/* Left: Dynamic Clinic Brand Identity */}
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#0F4C5C] to-[#166D82] border border-teal-400/30 flex items-center justify-center shadow-sm">
-            <Eye className="w-5 h-5 text-teal-100" />
+          <div
+            className="w-10 h-10 rounded-xl border border-white/25 flex items-center justify-center shadow-sm"
+            style={{ backgroundColor: brandColor }}
+          >
+            <Eye className="w-5 h-5 text-white" />
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-bold tracking-tight text-base text-white">
-                Eye7 CarePilot
+                {clinicName}
               </span>
               <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-teal-950/90 text-teal-200 border border-teal-500/30">
                 <ShieldCheck className="w-3 h-3 text-teal-300" />
                 Demo Sandbox — Synthetic Patient Data
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Delhi-NCR 6-Centre Ophthalmology Triage • IRDAI Deterministic TPA Co-Pilot
-            </p>
+            <p className="text-[11px] text-slate-400 mt-0.5">{clinicTagline}</p>
           </div>
         </div>
 
@@ -176,31 +185,42 @@ export default function TopPitchBar({
           )}
         </div>
 
-        {/* Right: Authenticated Staff Profile or Login Prompt */}
-        {staff ? (
-          <div className="flex items-center gap-2">
-            <div className="text-right">
-              <div className="text-xs font-semibold text-white">{staff.full_name}</div>
-              <div className="text-[10px] text-teal-300">{staff.role.replace("_", " ")}</div>
-            </div>
-            <button
-              onClick={onLogout}
-              title="Sign Out Staff Session"
-              className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:border-rose-500/50 border border-slate-700 text-slate-200 font-semibold transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
-          </div>
-        ) : (
-          <button
-            onClick={() => onViewModeChange("staff")}
-            className="inline-flex items-center gap-1.5 text-xs px-3.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-semibold cursor-pointer"
+        {/* Right: Authenticated Staff Profile + Subtle Super Admin Link */}
+        <div className="flex items-center gap-2">
+          <Link
+            href="/super-admin"
+            className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1.5 rounded-lg bg-indigo-950/80 hover:bg-indigo-900 border border-indigo-500/40 text-indigo-200 font-semibold transition"
+            title="Platform Super Admin Control Plane"
           >
-            <Lock className="w-3.5 h-3.5" />
-            Staff Portal Locked (Login Required)
-          </button>
-        )}
+            <Shield className="w-3.5 h-3.5 text-indigo-300" />
+            Super Admin
+          </Link>
+
+          {staff ? (
+            <>
+              <div className="text-right">
+                <div className="text-xs font-semibold text-white">{staff.full_name}</div>
+                <div className="text-[10px] text-teal-300">{staff.role.replace("_", " ")}</div>
+              </div>
+              <button
+                onClick={onLogout}
+                title="Sign Out Staff Session"
+                className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 hover:border-rose-500/50 border border-slate-700 text-slate-200 font-semibold transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => onViewModeChange("staff")}
+              className="inline-flex items-center gap-1.5 text-xs px-3.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 font-semibold cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Staff Login
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Sub-bar: 90s Pitch Triggers */}

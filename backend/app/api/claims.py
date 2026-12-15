@@ -1,4 +1,4 @@
-"""TPA HITL Verification, Doc Verification Toggle, Insurer Autofill Forwarding, PDF Dossier & WhatsApp Push."""
+"""Tenant-Scoped TPA HITL Verification, Doc Toggle, Insurer Autofill, Webhook & PDF Dossier."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.chat import persist_chat_message
 from app.db.database import get_db
-from app.db.models import Claim, ClaimDoc, StaffUser, StatusEvent
+from app.db.models import Claim, ClaimDoc, StaffUser, StatusEvent, Tenant
 from app.graph.workflow import resume_carepilot_hitl
 from app.rules.insurance_rules import audit_claim_documents
 from app.services.auth import (
@@ -28,6 +28,7 @@ from app.services.insurer_autofill import (
     resolve_portal_code,
 )
 from app.services.pdf_dossier import generate_claim_dossier_pdf
+from app.services.webhook_dispatcher import dispatch_hms_webhook
 from app.services.whatsapp_service import send_whatsapp_cloud_message
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
@@ -42,18 +43,18 @@ class HitlDecisionRequest(BaseModel):
 
 def _build_claim_autofill(claim: Claim, portal_code: str) -> Dict[str, Any]:
     patient = claim.patient
-    branch_name = claim.branch.name if claim.branch else "Eye7 Chaudhary Eye Centre — Lajpat Nagar"
+    branch_name = claim.branch.name if claim.branch else "Main Hospital Centre"
     present_docs = [d.doc_type for d in claim.documents if d.status == "PRESENT"]
     missing_docs = [d.doc_type for d in claim.documents if d.status != "PRESENT"]
     return generate_insurer_autofill_payload(
         portal_code=portal_code,
         claim_ref=claim.claim_ref,
         patient_name=patient.name if patient else "Synthetic Patient",
-        patient_code=patient.patient_code if patient else "EYE7-PT",
+        patient_code=patient.patient_code if patient else "PT",
         patient_age=patient.age if patient else 35,
         branch_name=branch_name,
         procedure_type=claim.procedure_type,
-        lens_tier=claim.lens_tier or "Standard Eye7 Package",
+        lens_tier=claim.lens_tier or "Standard Package",
         insurer_name=claim.insurer_name,
         policy_number_masked=claim.policy_number_masked,
         policy_inception_date=claim.policy_inception_date or "N/A",
@@ -75,13 +76,14 @@ async def toggle_claim_document(
     staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
     """Allow authenticated TPA staff to mark a missing doc as received (PRESENT) or MISSING."""
-    claim = db.query(Claim).filter(Claim.id == claim_id).first()
+    claim = db.query(Claim).filter(Claim.id == claim_id, Claim.tenant_id == staff.tenant_id).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found.")
     doc = db.query(ClaimDoc).filter(ClaimDoc.id == doc_id, ClaimDoc.claim_id == claim_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Claim document not found.")
 
+    tenant = db.query(Tenant).filter(Tenant.id == claim.tenant_id).first()
     now = datetime.now(timezone.utc)
     if doc.status == "PRESENT":
         doc.status = "MISSING"
@@ -113,15 +115,17 @@ async def toggle_claim_document(
     db.commit()
 
     if claim.patient and doc.status == "PRESENT":
+        clinic_label = tenant.name if tenant else "CarePilot"
         wa_msg = (
             f"**Document Verified ({claim.claim_ref}):**\n"
-            f"Eye7 TPA Desk ne aapka **{doc.doc_type}** verify kar liya hai. "
+            f"{clinic_label} TPA Desk ne aapka **{doc.doc_type}** verify kar liya hai. "
             f"Ab aapki claim readiness **{claim.readiness_score_pct}%** hai!"
         )
         persist_chat_message(
             db,
+            tenant_id=claim.tenant_id,
             patient_id=claim.patient_id,
-            thread_id=claim.thread_id or f"sim_{claim.patient_id}",
+            thread_id=claim.thread_id or f"sim_{tenant.slug if tenant else 'eye7'}_{claim.patient_id}",
             sender="staff_push",
             channel="whatsapp_push",
             text=wa_msg,
@@ -144,10 +148,14 @@ async def submit_hitl_decision(
     db: Session = Depends(get_db),
     staff: StaffUser = Depends(get_current_staff),
 ) -> Dict[str, Any]:
-    """Authenticated HITL TPA Decision & Insurer Portal Autofill Forwarding."""
-    claim = db.query(Claim).filter(Claim.id == claim_id).first()
+    """Authenticated HITL TPA Decision, Insurer Portal Autofill Forwarding & HMS Webhook Dispatch."""
+    claim = db.query(Claim).filter(Claim.id == claim_id, Claim.tenant_id == staff.tenant_id).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found.")
+
+    tenant = db.query(Tenant).filter(Tenant.id == claim.tenant_id).first()
+    if tenant and str(tenant.status).upper() == "SUSPENDED":
+        raise HTTPException(status_code=403, detail="Tenant account is suspended")
 
     raw_dec = req.decision.upper().strip()
     allowed = {"FORWARD_TO_INSURER", "PRE_AUTH_APPROVED", "CLAIM_SETTLED", "APPROVED", "REJECTED"}
@@ -160,6 +168,7 @@ async def submit_hitl_decision(
     autofill = _build_claim_autofill(claim, portal_code)
     claim.insurer_portal_code = portal_code
     claim.autofill_payload = autofill
+    clinic_label = tenant.name if tenant else "Eye7"
 
     if raw_dec in ("FORWARD_TO_INSURER", "APPROVED"):
         claim.status = "FORWARDED_TO_INSURER"
@@ -168,7 +177,7 @@ async def submit_hitl_decision(
         event_title = f"HITL Forwarded Autofill Packet -> {portal_meta['portal_name']}"
         wa_msg = (
             f"**Real-Time Claim Update ({claim.claim_ref}):**\n"
-            f"Hamare Eye7 TPA Coordinator ({staff.full_name}) ne aapki details verify karke **auto-filled claim packet** seedha **{portal_meta['portal_name']}** "
+            f"Hamare {clinic_label} TPA Coordinator ({staff.full_name}) ne aapki details verify karke **auto-filled claim packet** seedha **{portal_meta['portal_name']}** "
             f"(ROHINI ID: {portal_meta['rohini_hospital_id']}) par forward kar diya hai.\n"
             f"• **Claimed Insurer Share:** ₹{claim.estimated_insurer_share_inr:,}\n"
             f"• **Status:** Forwarded to Insurer ({portal_meta['settlement_sla']})\n"
@@ -183,7 +192,7 @@ async def submit_hitl_decision(
             f"**{portal_meta['portal_name']}** ne aapka cashless/reimbursement pre-auth approve kar diya hai!\n"
             f"• **Approved Insurer Share:** ₹{claim.estimated_insurer_share_inr:,}\n"
             f"• **Estimated Patient Copay/OOP:** ₹{claim.estimated_patient_oop_inr:,}\n"
-            "Aapki Eye7 surgery schedule confirm ho chuki hai (Stage 4/7: Surgery Scheduled)."
+            "Aapki surgery schedule confirm ho chuki hai (Stage 4/7: Surgery Scheduled)."
         )
     elif raw_dec == "CLAIM_SETTLED":
         claim.status = "CLAIM_SETTLED"
@@ -194,7 +203,7 @@ async def submit_hitl_decision(
             f"**Claim Settled! ({claim.claim_ref})**\n"
             f"**{portal_meta['portal_name']}** dwara aapka claim **SETTLE** ho gaya hai (₹{claim.estimated_insurer_share_inr:,}).\n"
             "• **Lifecycle Status (Stage 7/7):** Reimbursement Settled.\n"
-            "Eye7 Eye Hospitals par bharosa karne ke liye dhanyavaad!"
+            f"{clinic_label} par bharosa karne ke liye dhanyavaad!"
         )
     else:
         claim.status = "REJECTED"
@@ -203,7 +212,7 @@ async def submit_hitl_decision(
         missing = [d.doc_type for d in claim.documents if d.status != "PRESENT"]
         wa_msg = (
             f"**Action Needed on Claim ({claim.claim_ref}):**\n"
-            f"Eye7 TPA Coordinator ne aapka claim hold kiya hai.\n"
+            f"{clinic_label} TPA Coordinator ne aapka claim hold kiya hai.\n"
             f"• **Notes:** {req.tpa_notes or 'Missing mandatory documents'}\n"
             + (f"• **Missing Docs:** {', '.join(missing)}\n" if missing else "")
             + "Kripya missing document yahin WhatsApp par upload karein taaki hum turant insurer ko forward kar sakein."
@@ -227,10 +236,11 @@ async def submit_hitl_decision(
     db.commit()
 
     if claim.patient:
-        tid = claim.thread_id or f"sim_{claim.patient_id}"
+        tid = claim.thread_id or f"sim_{tenant.slug if tenant else 'eye7'}_{claim.patient_id}"
         signed_dossier = f"/api/claims/{claim.id}/dossier.pdf?access_token={create_dossier_access_token(claim.id)}"
         persist_chat_message(
             db,
+            tenant_id=claim.tenant_id,
             patient_id=claim.patient_id,
             thread_id=tid,
             sender="staff_push",
@@ -240,6 +250,19 @@ async def submit_hitl_decision(
             dossier_url=signed_dossier,
         )
         await send_whatsapp_cloud_message(claim.patient.phone, wa_msg)
+
+    if tenant:
+        await dispatch_hms_webhook(
+            db,
+            tenant,
+            f"CLAIM_{claim.status}",
+            {
+                "claim_ref": claim.claim_ref,
+                "status": claim.status,
+                "portal_code": portal_code,
+                "insurer_share_inr": claim.estimated_insurer_share_inr,
+            },
+        )
 
     resumed = None
     if claim.thread_id:
@@ -270,13 +293,15 @@ def download_claim_dossier_pdf(
 ) -> Response:
     """
     Generate and return the ReportLab Claim Readiness & Reimbursement Packet PDF.
-    Requires either authenticated Staff Bearer token OR claim-scoped signed access_token.
+    Requires authenticated Staff Bearer token OR claim-scoped signed access_token.
     """
     authorized = False
+    staff_tenant_id: Optional[int] = None
     if credentials and credentials.credentials:
         staff_payload = verify_signed_token(credentials.credentials)
         if staff_payload and staff_payload.get("scope") == "staff":
             authorized = True
+            staff_tenant_id = staff_payload.get("tenant_id")
     if not authorized and access_token and verify_dossier_access_token(access_token, claim_id):
         authorized = True
 
@@ -289,9 +314,11 @@ def download_claim_dossier_pdf(
     claim = db.query(Claim).filter(Claim.id == claim_id).first()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found.")
+    if staff_tenant_id is not None and claim.tenant_id != staff_tenant_id:
+        raise HTTPException(status_code=403, detail="Cross-tenant PDF access denied.")
 
     patient = claim.patient
-    branch_name = claim.branch.name if claim.branch else "Eye7 Chaudhary Eye Centre — Lajpat Nagar"
+    branch_name = claim.branch.name if claim.branch else "Main Hospital Centre"
 
     pdf_bytes = generate_claim_dossier_pdf(
         claim_data={
@@ -311,7 +338,7 @@ def download_claim_dossier_pdf(
         },
         patient_data={
             "name": patient.name if patient else "Synthetic Patient",
-            "patient_code": patient.patient_code if patient else "EYE7-PT",
+            "patient_code": patient.patient_code if patient else "PT",
             "dpdp_consent_at": patient.dpdp_consent_at.strftime("%d %b %Y %H:%M UTC") if patient and patient.dpdp_consent_at else "Verified",
         },
         branch_name=branch_name,

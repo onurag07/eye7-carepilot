@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for Eye7 CarePilot."""
+"""SQLAlchemy 2.0 ORM models for Multi-Tenant CarePilot + Super Admin Control Plane."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -24,21 +25,135 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class Branch(Base):
-    __tablename__ = "branches"
+DEFAULT_FEATURE_FLAGS = {
+    "enable_whatsapp_bot": True,
+    "enable_tpa_api": True,
+    "enable_ocr_vision": True,
+    "enable_hms_webhooks": True,
+}
+
+DEFAULT_PRICING = {
+    "lasik_packages": [
+        {"name": "Contoura Vision (Blade-Free)", "total_inr": 95000, "emi_12m_inr": 7917},
+        {"name": "SILK / Flapless Lenticule", "total_inr": 115000, "emi_12m_inr": 9584},
+        {"name": "WaveLight Plus InnovEyes", "total_inr": 125000, "emi_12m_inr": 10417},
+    ],
+    "cataract_tiers": {
+        "STANDARD_MONOFOCAL": {"min_inr": 35000, "max_inr": 45000, "typical_inr": 40000},
+        "TORIC": {"min_inr": 65000, "max_inr": 85000, "typical_inr": 75000},
+        "PREMIUM_MULTIFOCAL": {"min_inr": 95000, "max_inr": 135000, "typical_inr": 115000},
+    },
+}
+
+PLAN_QUOTA_DEFAULTS = {
+    "PILOT": 500,
+    "GROWTH": 5000,
+    "ENTERPRISE": 50000,
+}
+
+
+class Tenant(Base):
+    __tablename__ = "tenants"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    tagline: Mapped[str] = mapped_column(String(200), default="Ophthalmology Triage & IRDAI TPA Co-Pilot")
+    helpline: Mapped[str] = mapped_column(String(40), default="(011) 40 40 40 70")
+    city: Mapped[str] = mapped_column(String(80), default="Delhi-NCR")
+    primary_color: Mapped[str] = mapped_column(String(20), default="#0F4C5C")
+    accent_color: Mapped[str] = mapped_column(String(20), default="#0D9488")
+
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE")  # ACTIVE | TRIAL | SUSPENDED
+    plan_tier: Mapped[str] = mapped_column(String(24), default="PILOT")  # PILOT | GROWTH | ENTERPRISE
+    ai_calls_limit: Mapped[int] = mapped_column(Integer, default=500)
+    ai_calls_used: Mapped[int] = mapped_column(Integer, default=0)
+    feature_flags_json: Mapped[dict] = mapped_column(JSON, default=lambda: dict(DEFAULT_FEATURE_FLAGS))
+    pricing_json: Mapped[dict] = mapped_column(JSON, default=lambda: dict(DEFAULT_PRICING))
+
+    api_key_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    api_key_prefix: Mapped[str] = mapped_column(String(32), nullable=False)
+    hms_webhook_url: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    hms_webhook_secret: Mapped[str] = mapped_column(String(128), nullable=False)
+    contact_email: Mapped[Optional[str]] = mapped_column(String(140), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    branches: Mapped[List["Branch"]] = relationship("Branch", back_populates="tenant", cascade="all, delete-orphan")
+
+
+class SuperAdmin(Base):
+    __tablename__ = "super_admins"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(140), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    full_name: Mapped[str] = mapped_column(String(120), default="Platform Super Admin")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SuperAdminAuditLog(Base):
+    __tablename__ = "super_admin_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    admin_email: Mapped[str] = mapped_column(String(140), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_tenant_slug: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AIUsageLog(Base):
+    __tablename__ = "ai_usage_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint_or_node: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider_used: Mapped[str] = mapped_column(String(40), default="deterministic")
+    model_used: Mapped[str] = mapped_column(String(80), default="rules-engine")
+    est_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship("Tenant")
+
+
+class WebhookDelivery(Base):
+    __tablename__ = "webhook_deliveries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_url: Mapped[str] = mapped_column(String(255), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    signature_hmac: Mapped[str] = mapped_column(String(128), nullable=False)
+    delivery_status: Mapped[str] = mapped_column(String(32), default="DELIVERED")  # DELIVERED | FAILED | PENDING
+    http_status: Mapped[int] = mapped_column(Integer, default=200)
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship("Tenant")
+
+
+class Branch(Base):
+    __tablename__ = "branches"
+    __table_args__ = (UniqueConstraint("tenant_id", "code", name="uq_branch_tenant_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     city_zone: Mapped[str] = mapped_column(String(80), nullable=False)
     is_flagship: Mapped[bool] = mapped_column(Boolean, default=False)
     timings: Mapped[str] = mapped_column(String(120), nullable=False)
-    open_days: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["Mon","Tue",...,"Sat"]
-    closed_days: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["Sun"] or ["Fri"]
+    open_days: Mapped[list] = mapped_column(JSON, default=list)
+    closed_days: Mapped[list] = mapped_column(JSON, default=list)
     specialties: Mapped[list] = mapped_column(JSON, default=list)
     address: Mapped[str] = mapped_column(String(255), nullable=False)
     helpline: Mapped[str] = mapped_column(String(40), default="(011) 40 40 40 70")
 
+    tenant: Mapped["Tenant"] = relationship("Tenant", back_populates="branches")
     doctors: Mapped[List["Doctor"]] = relationship("Doctor", back_populates="branch", cascade="all, delete-orphan")
 
 
@@ -46,6 +161,7 @@ class Doctor(Base):
     __tablename__ = "doctors"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     designation: Mapped[str] = mapped_column(String(140), nullable=False)
@@ -57,11 +173,13 @@ class Doctor(Base):
 
 class Patient(Base):
     __tablename__ = "patients"
+    __table_args__ = (UniqueConstraint("tenant_id", "phone", name="uq_patient_tenant_phone"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     patient_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
-    phone: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False)
     age: Mapped[int] = mapped_column(Integer, default=35)
     preferred_language: Mapped[str] = mapped_column(String(20), default="hinglish")
     dpdp_consent: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -86,6 +204,7 @@ class Appointment(Base):
     __tablename__ = "appointments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"), nullable=False)
     doctor_id: Mapped[Optional[int]] = mapped_column(ForeignKey("doctors.id", ondelete="SET NULL"), nullable=True)
@@ -105,11 +224,12 @@ class Claim(Base):
     __tablename__ = "claims"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     claim_ref: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
     branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id", ondelete="SET NULL"), nullable=True)
-    procedure_type: Mapped[str] = mapped_column(String(64), nullable=False)  # LASIK | CATARACT
-    claim_mode: Mapped[str] = mapped_column(String(32), default="CASHLESS")  # CASHLESS | REIMBURSEMENT | SELF_PAY_EMI
+    procedure_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    claim_mode: Mapped[str] = mapped_column(String(32), default="CASHLESS")
     insurer_name: Mapped[str] = mapped_column(String(120), nullable=False)
     policy_number_masked: Mapped[str] = mapped_column(String(64), nullable=False)
     policy_inception_date: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
@@ -148,7 +268,7 @@ class ClaimDoc(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     claim_id: Mapped[int] = mapped_column(ForeignKey("claims.id", ondelete="CASCADE"), nullable=False)
     doc_type: Mapped[str] = mapped_column(String(120), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), default="MISSING")  # PRESENT | MISSING
+    status: Mapped[str] = mapped_column(String(32), default="MISSING")
     extracted_summary: Mapped[str] = mapped_column(Text, default="")
     uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -173,13 +293,14 @@ class Escalation(Base):
     __tablename__ = "escalations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
     branch_id: Mapped[Optional[int]] = mapped_column(ForeignKey("branches.id", ondelete="SET NULL"), nullable=True)
     severity: Mapped[str] = mapped_column(String(24), default="CRITICAL")
     symptoms: Mapped[str] = mapped_column(Text, nullable=False)
     triage_summary: Mapped[str] = mapped_column(Text, nullable=False)
     assigned_doctor: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
-    status: Mapped[str] = mapped_column(String(32), default="OPEN")  # OPEN | ACKNOWLEDGED | RESOLVED
+    status: Mapped[str] = mapped_column(String(32), default="OPEN")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     patient: Mapped["Patient"] = relationship("Patient", back_populates="escalations")
@@ -190,9 +311,10 @@ class ChatMessage(Base):
     __tablename__ = "chat_messages"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     patient_id: Mapped[int] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
     thread_id: Mapped[str] = mapped_column(String(80), nullable=False)
-    sender: Mapped[str] = mapped_column(String(24), nullable=False)  # patient | bot | staff_push
+    sender: Mapped[str] = mapped_column(String(24), nullable=False)
     channel: Mapped[str] = mapped_column(String(32), default="web_sim")
     text: Mapped[str] = mapped_column(Text, nullable=False)
     quick_replies: Mapped[list] = mapped_column(JSON, default=list)
@@ -204,11 +326,13 @@ class ChatMessage(Base):
 
 class StaffUser(Base):
     __tablename__ = "staff_users"
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_staff_tenant_email"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    email: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(120), nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
-    role: Mapped[str] = mapped_column(String(40), nullable=False)  # TPA_COORDINATOR | ON_CALL_MD | ADMIN
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
     branch_code: Mapped[str] = mapped_column(String(40), default="LAJPAT_NAGAR")
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

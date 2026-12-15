@@ -5,6 +5,8 @@ import { KeyRound, Lock, ShieldCheck, Stethoscope, UserCog } from "lucide-react"
 import { loginStaff, StaffProfile } from "@/lib/api";
 
 interface StaffLoginCardProps {
+  clinicSlug?: string;
+  clinicName?: string;
   onLoggedIn: (staff: StaffProfile) => void;
 }
 
@@ -29,9 +31,23 @@ const QUICK_ACCOUNTS = [
   },
 ];
 
-export default function StaffLoginCard({ onLoggedIn }: StaffLoginCardProps) {
-  const [email, setEmail] = useState("tpa@eye7.in");
+export default function StaffLoginCard({
+  clinicSlug = "eye7",
+  clinicName = "Eye7 Hospital",
+  onLoggedIn,
+}: StaffLoginCardProps) {
+  const defaultEmail =
+    clinicSlug === "vision-plus-noida"
+      ? "tpa@visionplus.in"
+      : clinicSlug === "eye7"
+      ? "tpa@eye7.in"
+      : `tpa@${clinicSlug}.in`;
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState("Eye7@2026");
+
+  React.useEffect(() => {
+    setEmail(defaultEmail);
+  }, [defaultEmail]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,7 +77,7 @@ export default function StaffLoginCard({ onLoggedIn }: StaffLoginCardProps) {
             <Lock className="w-6 h-6" />
           </div>
           <h2 className="text-lg font-bold text-slate-900">
-            Eye7 Hospital &amp; TPA Staff Login Required
+            {clinicName} — Staff &amp; TPA Login Required
           </h2>
           <p className="text-xs text-slate-600 leading-relaxed">
             Patient clinical records, IRDAI claim dossiers, insurer portal autofill, and red-flag
@@ -115,42 +131,49 @@ export default function StaffLoginCard({ onLoggedIn }: StaffLoginCardProps) {
         </form>
 
         {/* 1-Click Demo Credentials for Live Leadership Pitch */}
-        <div className="space-y-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 text-center">
-            1-Click Pitch Demo Sign-In (Password: Eye7@2026)
-          </div>
-          <div className="grid grid-cols-1 gap-2">
-            {QUICK_ACCOUNTS.map((acc) => {
-              const Icon = acc.icon;
-              return (
-                <button
-                  key={acc.email}
-                  type="button"
-                  disabled={loading}
-                  onClick={() => {
-                    setEmail(acc.email);
-                    setPassword("Eye7@2026");
-                    performLogin(acc.email, "Eye7@2026");
-                  }}
-                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-[#0F4C5C] hover:bg-teal-50/40 transition text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-teal-50 text-[#0F4C5C] flex items-center justify-center">
-                      <Icon className="w-4 h-4" />
+        {clinicSlug === "eye7" ? (
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 text-center">
+              1-Click Pitch Demo Sign-In (Password: Eye7@2026)
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {QUICK_ACCOUNTS.map((acc) => {
+                const Icon = acc.icon;
+                return (
+                  <button
+                    key={acc.email}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setEmail(acc.email);
+                      setPassword("Eye7@2026");
+                      performLogin(acc.email, "Eye7@2026");
+                    }}
+                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-[#0F4C5C] hover:bg-teal-50/40 transition text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-teal-50 text-[#0F4C5C] flex items-center justify-center">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-slate-900">{acc.label}</div>
+                        <div className="text-[11px] text-slate-500">{acc.sub}</div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900">{acc.label}</div>
-                      <div className="text-[11px] text-slate-500">{acc.sub}</div>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-semibold text-[#0F4C5C]">
-                    Sign In →
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="text-[11px] font-semibold text-[#0F4C5C]">
+                      Sign In →
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="text-center text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+            Clinic TPA Login: <code className="font-mono font-semibold">{defaultEmail}</code> /{" "}
+            <code className="font-mono">Eye7@2026</code>
+          </div>
+        )}
       </div>
     </section>
   );

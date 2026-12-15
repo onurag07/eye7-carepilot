@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     DEMO_MODE: bool = True
     FRONTEND_URL: str = "http://localhost:3000"
 
+    SUPER_ADMIN_EMAIL: str = "superadmin@carepilot.in"
+    SUPER_ADMIN_PASSWORD: str = "CarePilot@Super2026"
+    SUPER_ADMIN_JWT_SECRET: str = "dev_super_admin_jwt_secret_change_in_prod"
+
 
 @lru_cache
 def get_settings() -> Settings:

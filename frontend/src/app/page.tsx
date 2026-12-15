@@ -1,16 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ShieldAlert } from "lucide-react";
 import {
   DashboardSummary,
   fetchChatHistory,
   fetchCurrentStaff,
   fetchDashboardSummary,
   fetchPublicPatients,
+  fetchTenantBranding,
   logoutStaff,
   PublicPatientItem,
   sendChatMessage,
+  setActiveTenantSlug,
   StaffProfile,
+  TenantBranding,
   uploadChatDocument,
 } from "@/lib/api";
 import StaffDashboard, { DashboardTab } from "@/components/StaffDashboard";
@@ -22,22 +26,26 @@ function nowTime(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-const WELCOME_MSG: ChatBubble = {
-  id: "welcome",
-  sender: "bot",
-  text:
-    "Namaste! Main **Eye7 CarePilot** hoon.\n" +
-    "Aap mujhse Delhi-NCR ke 6 Eye7 centres par appointment book kar sakte hain, LASIK/Cataract insurance eligibility check kar sakte hain, ya post-op care ke baare mein pooch sakte hain.\n\n" +
-    "• Use **Quick Ask** below, type **Hi**, or tap any **Pitch Scenario** above!",
-  timestamp: nowTime(),
-  quickReplies: [
-    "Book LASIK Appointment",
-    "Book Cataract Checkup",
-    "Check Health Insurance Claim",
-  ],
-};
+function buildWelcomeMsg(clinicName: string): ChatBubble {
+  return {
+    id: "welcome",
+    sender: "bot",
+    text:
+      `Namaste! Main **${clinicName} CarePilot** hoon.\n` +
+      "Aap mujhse appointment book kar sakte hain, LASIK/Cataract insurance eligibility check kar sakte hain, ya post-op care ke baare mein pooch sakte hain.\n\n" +
+      "• Use **Quick Ask** below, type **Hi**, or tap any **Pitch Scenario** above!",
+    timestamp: nowTime(),
+    quickReplies: [
+      "Book LASIK Appointment",
+      "Book Cataract Checkup",
+      "Check Health Insurance Claim",
+    ],
+  };
+}
 
 export default function HomePage() {
+  const [clinicSlug, setClinicSlug] = useState<string>("eye7");
+  const [branding, setBranding] = useState<TenantBranding | null>(null);
   const [staff, setStaff] = useState<StaffProfile | null>(null);
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
@@ -48,7 +56,7 @@ export default function HomePage() {
   const [activeTab, setActiveTab] = useState<DashboardTab>("appointments");
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
   const [dpdpConsent, setDpdpConsent] = useState<boolean>(true);
-  const [messages, setMessages] = useState<ChatBubble[]>([WELCOME_MSG]);
+  const [messages, setMessages] = useState<ChatBubble[]>([buildWelcomeMsg("Eye7 Eye Hospitals")]);
   const [sending, setSending] = useState<boolean>(false);
   const [pulseSync, setPulseSync] = useState<boolean>(false);
   const hasInitializedPatient = useRef<boolean>(false);
@@ -66,30 +74,33 @@ export default function HomePage() {
     }
   }, []);
 
-  const loadChatForPatient = useCallback(async (ptId: number | null) => {
-    if (!ptId) return;
-    try {
-      const history = await fetchChatHistory(ptId);
-      if (history.length > 0) {
-        setMessages(
-          history.map((m) => ({
-            id: m.id,
-            sender: m.sender,
-            text: m.text,
-            timestamp: m.timestamp || nowTime(),
-            quickReplies: m.quickReplies,
-            dossierUrl: m.dossierUrl,
-            redFlag: m.redFlag,
-            attachmentLabel: m.attachmentLabel,
-          }))
-        );
-      } else {
-        setMessages([WELCOME_MSG]);
+  const loadChatForPatient = useCallback(
+    async (ptId: number | null, clinicNameOverride?: string) => {
+      if (!ptId) return;
+      try {
+        const history = await fetchChatHistory(ptId);
+        if (history.length > 0) {
+          setMessages(
+            history.map((m) => ({
+              id: m.id,
+              sender: m.sender,
+              text: m.text,
+              timestamp: m.timestamp || nowTime(),
+              quickReplies: m.quickReplies,
+              dossierUrl: m.dossierUrl,
+              redFlag: m.redFlag,
+              attachmentLabel: m.attachmentLabel,
+            }))
+          );
+        } else {
+          setMessages([buildWelcomeMsg(clinicNameOverride || branding?.name || "Eye7 Eye Hospitals")]);
+        }
+      } catch (err) {
+        console.error("Failed to fetch chat history:", err);
       }
-    } catch (err) {
-      console.error("Failed to fetch chat history:", err);
-    }
-  }, []);
+    },
+    [branding?.name]
+  );
 
   const loadDashboard = useCallback(
     async (triggerPulse = false) => {
@@ -113,9 +124,21 @@ export default function HomePage() {
     [staff]
   );
 
-  // Check existing staff session & load public patient switcher on mount
+  // Resolve ?clinic=<slug> on mount, load branding, public patients & staff auth
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const slug = (params.get("clinic") || "eye7").trim().toLowerCase();
+    setClinicSlug(slug);
+    setActiveTenantSlug(slug);
+
     (async () => {
+      try {
+        const b = await fetchTenantBranding(slug);
+        setBranding(b);
+        setMessages([buildWelcomeMsg(b.name)]);
+      } catch {
+        setBranding(null);
+      }
       await loadPublicPatients();
       const me = await fetchCurrentStaff();
       setStaff(me);
@@ -147,7 +170,7 @@ export default function HomePage() {
     hasInitializedPatient.current = true;
     setSelectedPatientId(id);
     if (id === null) {
-      setMessages([WELCOME_MSG]);
+      setMessages([buildWelcomeMsg(branding?.name || "Eye7 Eye Hospitals")]);
     } else {
       loadChatForPatient(id);
     }
@@ -200,17 +223,17 @@ export default function HomePage() {
       await loadPublicPatients();
       if (staff) await loadDashboard(true);
       if (resolvedId) await loadChatForPatient(resolvedId);
-    } catch (err) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Connection error reaching CarePilot API.";
       setMessages((prev) => [
         ...prev,
         {
           id: `err_${Date.now()}`,
           sender: "bot",
-          text: "Connection error reaching Eye7 CarePilot API. Please verify FastAPI is running on port 8000.",
+          text: msg,
           timestamp: nowTime(),
         },
       ]);
-      console.error(err);
     } finally {
       setSending(false);
     }
@@ -280,6 +303,7 @@ export default function HomePage() {
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-slate-100">
       <TopPitchBar
+        branding={branding}
         kpis={dashboard?.kpis}
         activeScenarioId={activeScenarioId}
         onRunScenario={handleRunScenario}
@@ -289,8 +313,14 @@ export default function HomePage() {
         onViewModeChange={setViewMode}
       />
 
+      {branding?.status === "SUSPENDED" && (
+        <div className="bg-rose-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-center gap-2 shrink-0">
+          <ShieldAlert className="w-4 h-4" />
+          Tenant account &ldquo;{branding.name}&rdquo; is currently SUSPENDED by Platform Super Admin. All clinic APIs return 403.
+        </div>
+      )}
+
       <main className="flex-1 min-h-0 max-w-[1640px] w-full mx-auto p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-        {/* Patient WhatsApp Simulator Pane */}
         {viewMode !== "staff" && (
           <div
             className={`${
@@ -298,6 +328,7 @@ export default function HomePage() {
             } min-h-0 flex flex-col`}
           >
             <WhatsAppSim
+              branding={branding}
               patients={publicPatients}
               selectedPatientId={selectedPatientId}
               onSelectPatient={handleSelectPatient}
@@ -311,7 +342,6 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Staff & TPA Command Center Pane (Protected by Login Gate) */}
         {viewMode !== "patient" && (
           <div
             className={`${
@@ -324,6 +354,8 @@ export default function HomePage() {
               </section>
             ) : !staff ? (
               <StaffLoginCard
+                clinicSlug={clinicSlug}
+                clinicName={branding?.name || "Eye7 Eye Hospitals"}
                 onLoggedIn={(loggedStaff) => {
                   setStaff(loggedStaff);
                 }}

@@ -1,12 +1,22 @@
-"""Idempotent database seed: 6 Eye7 Delhi-NCR centres, 8 doctors, and 4 synthetic patient journeys."""
+"""Idempotent multi-tenant database seed:
+- Super Admin from .env
+- Tenant 1: eye7 (6 centres, 8 doctors, 4 synthetic patient journeys, 3 staff accounts)
+- Tenant 2: vision-plus-noida (2 centres, 2 doctors, sample patient + claim, staff account)
+"""
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 
+import bcrypt
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.db.models import (
+    DEFAULT_FEATURE_FLAGS,
+    DEFAULT_PRICING,
+    AIUsageLog,
     Appointment,
     Branch,
     Claim,
@@ -15,23 +25,53 @@ from app.db.models import (
     Patient,
     StaffUser,
     StatusEvent,
+    SuperAdmin,
+    SuperAdminAuditLog,
+    Tenant,
+    WebhookDelivery,
 )
-from app.services.auth import hash_password
 from app.rules.insurance_rules import (
     MANDATORY_OPHTHALMOLOGY_DOCS,
     audit_claim_documents,
     evaluate_cataract_estimate,
     evaluate_lasik_eligibility,
 )
+from app.services.auth import hash_password
+
+EYE7_SEED_API_KEY = "cp_live_eye7_pilot_key_2026"
+VISIONPLUS_SEED_API_KEY = "cp_live_visionplus_trial_key_2026"
 
 
-def seed_staff_users(db: Session) -> None:
-    """Idempotently seed synthetic Eye7 hospital/TPA staff accounts."""
+def sha256_key(raw_key: str) -> str:
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def seed_super_admin(db: Session) -> None:
+    """Idempotently seed the initial Super Admin from .env."""
+    settings = get_settings()
+    email = settings.SUPER_ADMIN_EMAIL.strip().lower()
+    if db.query(SuperAdmin).filter(SuperAdmin.email == email).first():
+        return
+    pw_hash = bcrypt.hashpw(settings.SUPER_ADMIN_PASSWORD.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    db.add(
+        SuperAdmin(
+            email=email,
+            password_hash=pw_hash,
+            full_name="CarePilot Platform Admin",
+            is_active=True,
+        )
+    )
+    db.commit()
+
+
+def seed_staff_users(db: Session, eye7_tenant_id: int, vision_tenant_id: int) -> None:
+    """Idempotently seed synthetic hospital/TPA staff accounts per tenant."""
     if db.query(StaffUser).count() > 0:
         return
     default_pw = hash_password("Eye7@2026")
     staff_rows = [
         StaffUser(
+            tenant_id=eye7_tenant_id,
             email="tpa@eye7.in",
             full_name="Ananya Gupta",
             role="TPA_COORDINATOR",
@@ -39,6 +79,7 @@ def seed_staff_users(db: Session) -> None:
             password_hash=default_pw,
         ),
         StaffUser(
+            tenant_id=eye7_tenant_id,
             email="doctor@eye7.in",
             full_name="Dr. Rahil Chaudhary",
             role="ON_CALL_MD",
@@ -46,10 +87,19 @@ def seed_staff_users(db: Session) -> None:
             password_hash=default_pw,
         ),
         StaffUser(
+            tenant_id=eye7_tenant_id,
             email="admin@eye7.in",
             full_name="Vikram Malhotra",
             role="ADMIN",
             branch_code="ALL",
+            password_hash=default_pw,
+        ),
+        StaffUser(
+            tenant_id=vision_tenant_id,
+            email="tpa@visionplus.in",
+            full_name="Ritu Saxena",
+            role="TPA_COORDINATOR",
+            branch_code="SECTOR_18",
             password_hash=default_pw,
         ),
     ]
@@ -59,15 +109,61 @@ def seed_staff_users(db: Session) -> None:
 
 
 def seed_database(db: Session) -> None:
-    """Seed Eye7 branches, doctors, synthetic patients, and staff accounts idempotently."""
-    seed_staff_users(db)
-    if db.query(Branch).count() > 0:
+    """Seed Super Admin, multi-tenant Eye7 + VisionPlus Noida clinics, branches, doctors, and synthetic patients."""
+    seed_super_admin(db)
+    if db.query(Tenant).count() > 0:
         return
 
     now = datetime.now(timezone.utc)
 
+    eye7_tenant = Tenant(
+        slug="eye7",
+        name="Eye7 Eye Hospitals",
+        tagline="Delhi-NCR 6-Centre Ophthalmology Triage • IRDAI Deterministic TPA Co-Pilot",
+        helpline="(011) 40 40 40 70",
+        city="Delhi-NCR",
+        primary_color="#0F4C5C",
+        accent_color="#0D9488",
+        status="ACTIVE",
+        plan_tier="ENTERPRISE",
+        ai_calls_limit=50000,
+        ai_calls_used=142,
+        feature_flags_json=dict(DEFAULT_FEATURE_FLAGS),
+        pricing_json=dict(DEFAULT_PRICING),
+        api_key_hash=sha256_key(EYE7_SEED_API_KEY),
+        api_key_prefix=EYE7_SEED_API_KEY[:16],
+        hms_webhook_url="https://hms.eye7.example.com/webhooks/carepilot",
+        hms_webhook_secret="whsec_eye7_seed_secret_2026",
+        contact_email="leadership@eye7.in",
+    )
+    vision_tenant = Tenant(
+        slug="vision-plus-noida",
+        name="VisionPlus Eye Institute — Noida",
+        tagline="Noida & Greater Noida Cornea, Cataract & Refractive Care",
+        helpline="(0120) 41 22 900",
+        city="Noida",
+        primary_color="#1E3A8A",
+        accent_color="#2563EB",
+        status="TRIAL",
+        plan_tier="PILOT",
+        ai_calls_limit=500,
+        ai_calls_used=28,
+        feature_flags_json=dict(DEFAULT_FEATURE_FLAGS),
+        pricing_json=dict(DEFAULT_PRICING),
+        api_key_hash=sha256_key(VISIONPLUS_SEED_API_KEY),
+        api_key_prefix=VISIONPLUS_SEED_API_KEY[:16],
+        hms_webhook_url="https://hms.visionplus.example.com/webhooks/carepilot",
+        hms_webhook_secret="whsec_visionplus_seed_secret_2026",
+        contact_email="ops@visionplus.in",
+    )
+    db.add(eye7_tenant)
+    db.add(vision_tenant)
+    db.flush()
+
+    # Eye7 6 Delhi-NCR centres
     branches_data = [
         {
+            "tenant_id": eye7_tenant.id,
             "code": "LAJPAT_NAGAR",
             "name": "Eye7 Chaudhary Eye Centre — Lajpat Nagar (Flagship)",
             "city_zone": "South Delhi",
@@ -75,18 +171,12 @@ def seed_database(db: Session) -> None:
             "timings": "Mon–Sat 9:00 AM–7:00 PM",
             "open_days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
             "closed_days": ["Sun"],
-            "specialties": [
-                "Specs Removal",
-                "WaveLight Plus InnovEyes",
-                "SILK",
-                "Contoura",
-                "AI-LenSx Cataract",
-                "Retina",
-                "Glaucoma",
-            ],
+            "specialties": ["Specs Removal", "WaveLight Plus InnovEyes", "SILK", "Contoura", "AI-LenSx Cataract", "Retina", "Glaucoma"],
             "address": "34, Lajpat Nagar IV, Ring Road, New Delhi 110024",
+            "helpline": "(011) 40 40 40 70",
         },
         {
+            "tenant_id": eye7_tenant.id,
             "code": "DARYAGANJ",
             "name": "Eye7 Eye Hospital — Daryaganj",
             "city_zone": "Central Delhi",
@@ -96,8 +186,10 @@ def seed_database(db: Session) -> None:
             "closed_days": ["Sun"],
             "specialties": ["Cataract", "Retina", "Cornea", "General Ophthalmology"],
             "address": "4804/24, Ansari Road, Daryaganj, New Delhi 110002",
+            "helpline": "(011) 40 40 40 70",
         },
         {
+            "tenant_id": eye7_tenant.id,
             "code": "JANAKPURI",
             "name": "Eye7 Eye Hospital — Janakpuri",
             "city_zone": "West Delhi",
@@ -107,8 +199,10 @@ def seed_database(db: Session) -> None:
             "closed_days": ["Sun"],
             "specialties": ["Specs Removal", "Cataract", "Pediatric/Squint"],
             "address": "B-1/612, Janakpuri, New Delhi 110058",
+            "helpline": "(011) 40 40 40 70",
         },
         {
+            "tenant_id": eye7_tenant.id,
             "code": "PREET_VIHAR",
             "name": "Eye7 Eye Hospital — Preet Vihar",
             "city_zone": "East Delhi",
@@ -118,8 +212,10 @@ def seed_database(db: Session) -> None:
             "closed_days": ["Sun"],
             "specialties": ["Specs Removal", "Cataract", "Retina", "General Ophthalmology"],
             "address": "C-60, Vikas Marg, Preet Vihar, New Delhi 110092",
+            "helpline": "(011) 40 40 40 70",
         },
         {
+            "tenant_id": eye7_tenant.id,
             "code": "INDIRAPURAM",
             "name": "Eye7 Eye Hospital — Indirapuram (Ghaziabad)",
             "city_zone": "NCR / Ghaziabad",
@@ -129,8 +225,10 @@ def seed_database(db: Session) -> None:
             "closed_days": ["Mon"],
             "specialties": ["Specs Removal", "Cataract", "Glaucoma", "Pentacam Pre-Op"],
             "address": "Plot 12, Shakti Khand II, Indirapuram, Ghaziabad 201014",
+            "helpline": "(011) 40 40 40 70",
         },
         {
+            "tenant_id": eye7_tenant.id,
             "code": "SHAHEEN_BAGH",
             "name": "Eye7 Eye Hospital — Shaheen Bagh",
             "city_zone": "South-East Delhi",
@@ -140,6 +238,7 @@ def seed_database(db: Session) -> None:
             "closed_days": ["Fri"],
             "specialties": ["Cataract", "Retina", "General Eye Care"],
             "address": "Main Kalindi Kunj Road, Shaheen Bagh, New Delhi 110025",
+            "helpline": "(011) 40 40 40 70",
         },
     ]
 
@@ -164,6 +263,7 @@ def seed_database(db: Session) -> None:
     doctor_map: dict[str, Doctor] = {}
     for b_code, name, desig, spec, slots in doctors_data:
         doc = Doctor(
+            tenant_id=eye7_tenant.id,
             branch_id=branch_map[b_code].id,
             name=name,
             designation=desig,
@@ -174,8 +274,9 @@ def seed_database(db: Session) -> None:
         db.flush()
         doctor_map[name] = doc
 
-    # 1. Aarav Mehta (-8.5D High Myopia, Star Health active 3 yrs)
+    # 1. Aarav Mehta
     aarav = Patient(
+        tenant_id=eye7_tenant.id,
         patient_code="EYE7-PT-101",
         name="Aarav Mehta",
         phone="+919811001101",
@@ -203,6 +304,7 @@ def seed_database(db: Session) -> None:
     ]
     aarav_audit = audit_claim_documents("LASIK", aarav_docs)
     aarav_claim = Claim(
+        tenant_id=eye7_tenant.id,
         claim_ref="CLM-EYE7-2026-101",
         patient_id=aarav.id,
         branch_id=branch_map["LAJPAT_NAGAR"].id,
@@ -240,6 +342,7 @@ def seed_database(db: Session) -> None:
         )
     db.add(
         Appointment(
+            tenant_id=eye7_tenant.id,
             patient_id=aarav.id,
             branch_id=branch_map["LAJPAT_NAGAR"].id,
             doctor_id=doctor_map["Dr. Rahil Chaudhary"].id,
@@ -257,8 +360,9 @@ def seed_database(db: Session) -> None:
     ]:
         db.add(StatusEvent(patient_id=aarav.id, stage=stg, title=ttl, detail=det))
 
-    # 2. Priya Sharma (-3.5D Myopia, HDFC ERGO -> Non-qualifying -> 0%-EMI + Indirapuram Sunday)
+    # 2. Priya Sharma
     priya = Patient(
+        tenant_id=eye7_tenant.id,
         patient_code="EYE7-PT-102",
         name="Priya Sharma",
         phone="+919811002202",
@@ -271,7 +375,6 @@ def seed_database(db: Session) -> None:
     )
     db.add(priya)
     db.flush()
-
     priya_res = evaluate_lasik_eligibility(
         sphere_od=-3.5,
         sphere_os=-3.25,
@@ -280,6 +383,7 @@ def seed_database(db: Session) -> None:
     )
     db.add(
         Claim(
+            tenant_id=eye7_tenant.id,
             claim_ref="CLM-EYE7-2026-102",
             patient_id=priya.id,
             branch_id=branch_map["INDIRAPURAM"].id,
@@ -304,6 +408,7 @@ def seed_database(db: Session) -> None:
     )
     db.add(
         Appointment(
+            tenant_id=eye7_tenant.id,
             patient_id=priya.id,
             branch_id=branch_map["INDIRAPURAM"].id,
             doctor_id=doctor_map["Dr. Neha Midha"].id,
@@ -321,8 +426,9 @@ def seed_database(db: Session) -> None:
     ]:
         db.add(StatusEvent(patient_id=priya.id, stage=stg, title=ttl, detail=det))
 
-    # 3. Ramesh Verma (64 yrs, AI-LenSx Cataract + Multifocal IOL, CGHS/Mediclaim)
+    # 3. Ramesh Verma
     ramesh = Patient(
+        tenant_id=eye7_tenant.id,
         patient_code="EYE7-PT-103",
         name="Ramesh Verma",
         phone="+919811003303",
@@ -335,7 +441,6 @@ def seed_database(db: Session) -> None:
     )
     db.add(ramesh)
     db.flush()
-
     cat_res = evaluate_cataract_estimate(
         policy_inception_date=(now.date() - timedelta(days=365 * 5)).isoformat(),
         lens_tier="PREMIUM_MULTIFOCAL",
@@ -351,6 +456,7 @@ def seed_database(db: Session) -> None:
     ]
     ramesh_audit = audit_claim_documents("CATARACT", ramesh_present)
     ramesh_claim = Claim(
+        tenant_id=eye7_tenant.id,
         claim_ref="CLM-EYE7-2026-103",
         patient_id=ramesh.id,
         branch_id=branch_map["LAJPAT_NAGAR"].id,
@@ -386,6 +492,7 @@ def seed_database(db: Session) -> None:
         )
     db.add(
         Appointment(
+            tenant_id=eye7_tenant.id,
             patient_id=ramesh.id,
             branch_id=branch_map["LAJPAT_NAGAR"].id,
             doctor_id=doctor_map["Dr. Sanjay Chaudhary"].id,
@@ -405,8 +512,9 @@ def seed_database(db: Session) -> None:
     ]:
         db.add(StatusEvent(patient_id=ramesh.id, stage=stg, title=ttl, detail=det))
 
-    # 4. Sunita Kapoor (Post-Op Day 2 Cataract -> Pitch Red-Flag Escalation)
+    # 4. Sunita Kapoor
     sunita = Patient(
+        tenant_id=eye7_tenant.id,
         patient_code="EYE7-PT-104",
         name="Sunita Kapoor",
         phone="+919811004404",
@@ -421,6 +529,7 @@ def seed_database(db: Session) -> None:
     db.flush()
     db.add(
         Appointment(
+            tenant_id=eye7_tenant.id,
             patient_id=sunita.id,
             branch_id=branch_map["DARYAGANJ"].id,
             doctor_id=doctor_map["Dr. Anurag Wahi"].id,
@@ -439,4 +548,144 @@ def seed_database(db: Session) -> None:
     ]:
         db.add(StatusEvent(patient_id=sunita.id, stage=stg, title=ttl, detail=det))
 
+    # Tenant 2: VisionPlus Eye Institute — Noida
+    vp_sec18 = Branch(
+        tenant_id=vision_tenant.id,
+        code="SECTOR_18",
+        name="VisionPlus Eye Institute — Sector 18 Noida",
+        city_zone="Noida",
+        is_flagship=True,
+        timings="Mon–Sun 9:30 AM–7:00 PM",
+        open_days=["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        closed_days=[],
+        specialties=["Specs Removal", "Cataract", "Cornea", "Glaucoma"],
+        address="J-14, Sector 18 Market, Noida 201301",
+        helpline="(0120) 41 22 900",
+    )
+    vp_gn = Branch(
+        tenant_id=vision_tenant.id,
+        code="GREATER_NOIDA",
+        name="VisionPlus Eye Clinic — Greater Noida",
+        city_zone="Greater Noida",
+        is_flagship=False,
+        timings="Tue–Sun 10:00 AM–6:30 PM (Monday Closed)",
+        open_days=["Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        closed_days=["Mon"],
+        specialties=["Cataract", "General Ophthalmology"],
+        address="Alpha II Commercial Belt, Greater Noida 201308",
+        helpline="(0120) 41 22 900",
+    )
+    db.add(vp_sec18)
+    db.add(vp_gn)
+    db.flush()
+
+    vp_doc = Doctor(
+        tenant_id=vision_tenant.id,
+        branch_id=vp_sec18.id,
+        name="Dr. Siddharth Verma",
+        designation="Medical Director & Cornea Specialist",
+        specialty="Contoura LASIK / Cataract",
+        available_slots=["10:00 AM", "1:00 PM", "5:00 PM"],
+    )
+    db.add(vp_doc)
+    db.flush()
+
+    vp_patient = Patient(
+        tenant_id=vision_tenant.id,
+        patient_code="VP-PT-201",
+        name="Karan Malhotra",
+        phone="+919899005501",
+        age=29,
+        preferred_language="en",
+        dpdp_consent=True,
+        dpdp_consent_at=now - timedelta(hours=4),
+        current_stage="Insurance Pre-Auth / Self-Pay",
+        clinical_summary="OD -8.00D Myopia; Care Health active 3 yrs (VisionPlus Noida).",
+    )
+    db.add(vp_patient)
+    db.flush()
+    db.add(
+        Appointment(
+            tenant_id=vision_tenant.id,
+            patient_id=vp_patient.id,
+            branch_id=vp_sec18.id,
+            doctor_id=vp_doc.id,
+            procedure="Contoura LASIK Evaluation",
+            scheduled_day="Saturday",
+            scheduled_slot="10:00 AM",
+            status="Scheduled",
+            pre_op_instructions="Remove contact lenses 7 days prior.",
+        )
+    )
+    vp_claim = Claim(
+        tenant_id=vision_tenant.id,
+        claim_ref="CLM-VP-2026-201",
+        patient_id=vp_patient.id,
+        branch_id=vp_sec18.id,
+        procedure_type="LASIK",
+        claim_mode="CASHLESS",
+        insurer_name="Care Health Insurance",
+        policy_number_masked="****3318",
+        policy_inception_date=(now.date() - timedelta(days=365 * 3)).isoformat(),
+        spherical_eq_od=8.0,
+        spherical_eq_os=7.75,
+        lens_tier="Contoura Vision",
+        estimated_total_cost_inr=95000,
+        estimated_insurer_share_inr=80750,
+        estimated_patient_oop_inr=14250,
+        eligible=True,
+        eligibility_summary="Meets IRDAI >= ±7.5D refractive threshold.",
+        readiness_score_pct=71,
+        status="AWAITING_TPA_APPROVAL",
+        sla_type="INITIAL_CASHLESS_1H",
+        sla_deadline=now + timedelta(minutes=25),
+        tpa_notes="VisionPlus Sector 18 Noida pre-auth queued.",
+    )
+    db.add(vp_claim)
+    db.flush()
+    for doc_name in MANDATORY_OPHTHALMOLOGY_DOCS:
+        ok = doc_name not in ("Hospital Discharge Summary", "IOL Lens Sticker & Invoice")
+        db.add(
+            ClaimDoc(
+                claim_id=vp_claim.id,
+                doc_type=doc_name,
+                status="PRESENT" if ok else "MISSING",
+                extracted_summary="Verified" if ok else "Missing",
+                uploaded_at=now if ok else None,
+            )
+        )
+
+    # Seed sample metering, webhook delivery & initial audit log
+    db.add(
+        AIUsageLog(
+            tenant_id=eye7_tenant.id,
+            endpoint_or_node="triage_booking_agent",
+            provider_used="deterministic",
+            model_used="rules-engine",
+            est_tokens=320,
+            latency_ms=42,
+        )
+    )
+    db.add(
+        WebhookDelivery(
+            tenant_id=eye7_tenant.id,
+            event_type="CLAIM_SUBMITTED",
+            target_url=eye7_tenant.hms_webhook_url or "",
+            payload_json={"claim_ref": "CLM-EYE7-2026-101", "status": "AWAITING_TPA_APPROVAL"},
+            signature_hmac="sha256=seeded_demo_sig_eye7",
+            delivery_status="DELIVERED",
+            http_status=200,
+            attempts=1,
+        )
+    )
+    db.add(
+        SuperAdminAuditLog(
+            admin_email=get_settings().SUPER_ADMIN_EMAIL.lower(),
+            action="PLATFORM_SEEDED",
+            target_tenant_slug="eye7",
+            metadata_json={"seeded_tenants": ["eye7", "vision-plus-noida"]},
+        )
+    )
+
     db.commit()
+    seed_staff_users(db, eye7_tenant.id, vision_tenant.id)

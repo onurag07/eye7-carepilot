@@ -1,4 +1,4 @@
-"""Web Simulator chat, persistent chat history, DPDP-gated file upload & sample docs."""
+"""Multi-Tenant Web Simulator chat, branding, persistent history, DPDP-gated upload & sample docs."""
 
 from __future__ import annotations
 
@@ -10,8 +10,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.deps import (
+    consume_ai_quota,
+    enforce_feature_flag,
+    enforce_tenant_active,
+    get_current_tenant,
+)
 from app.db.database import get_db
-from app.db.models import ChatMessage, Patient
+from app.db.models import ChatMessage, Patient, Tenant
 from app.graph.workflow import run_carepilot_turn
 from app.rules.pii_guard import check_dpdp_consent
 from app.services.ocr_extractor import extract_document_payload
@@ -30,25 +36,41 @@ class ChatRequest(BaseModel):
     sample_doc_name: Optional[str] = None
 
 
-def _resolve_or_create_patient(db: Session, req_phone: str, patient_id: Optional[int], name: Optional[str]) -> Patient:
+def _resolve_or_create_patient(
+    db: Session,
+    tenant: Tenant,
+    req_phone: str,
+    patient_id: Optional[int],
+    name: Optional[str],
+) -> Patient:
     if patient_id is not None:
-        patient = db.query(Patient).filter(Patient.id == patient_id).first()
+        patient = (
+            db.query(Patient)
+            .filter(Patient.id == patient_id, Patient.tenant_id == tenant.id)
+            .first()
+        )
         if patient:
             return patient
-    patient = db.query(Patient).filter(Patient.phone == req_phone).first()
+    patient = (
+        db.query(Patient)
+        .filter(Patient.phone == req_phone, Patient.tenant_id == tenant.id)
+        .first()
+    )
     if patient:
         return patient
 
     count = db.query(Patient).count() + 101
+    prefix = tenant.slug.upper()[:4]
     new_pt = Patient(
-        patient_code=f"EYE7-PT-{count}",
+        tenant_id=tenant.id,
+        patient_code=f"{prefix}-PT-{count}",
         name=name or f"Walk-In Patient {count}",
         phone=req_phone,
         age=30,
         preferred_language="hinglish",
         dpdp_consent=False,
         current_stage="Enquiry",
-        clinical_summary="New WhatsApp enquiry.",
+        clinical_summary=f"New WhatsApp enquiry ({tenant.name}).",
     )
     db.add(new_pt)
     db.commit()
@@ -59,6 +81,7 @@ def _resolve_or_create_patient(db: Session, req_phone: str, patient_id: Optional
 def persist_chat_message(
     db: Session,
     *,
+    tenant_id: int,
     patient_id: int,
     thread_id: str,
     sender: str,
@@ -70,6 +93,7 @@ def persist_chat_message(
     attachment_label: Optional[str] = None,
 ) -> ChatMessage:
     msg = ChatMessage(
+        tenant_id=tenant_id,
         patient_id=patient_id,
         thread_id=thread_id,
         sender=sender,
@@ -86,11 +110,38 @@ def persist_chat_message(
     return msg
 
 
-@router.get("/patients/public")
-def list_public_patients(db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Minimal patient selector info for WhatsApp Simulator (no private claims/medical details)."""
-    patients = db.query(Patient).order_by(Patient.id.asc()).all()
+@router.get("/tenant/branding")
+def get_tenant_branding(tenant: Tenant = Depends(get_current_tenant)) -> Dict[str, Any]:
+    """Return clinic branding, theme colors, helpline & status for ?clinic=<slug>."""
     return {
+        "id": tenant.id,
+        "slug": tenant.slug,
+        "name": tenant.name,
+        "tagline": tenant.tagline,
+        "helpline": tenant.helpline,
+        "city": tenant.city,
+        "primary_color": tenant.primary_color,
+        "accent_color": tenant.accent_color,
+        "status": tenant.status,
+        "plan_tier": tenant.plan_tier,
+        "feature_flags_json": tenant.feature_flags_json,
+    }
+
+
+@router.get("/patients/public")
+def list_public_patients(
+    tenant: Tenant = Depends(enforce_tenant_active),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Minimal tenant-scoped patient selector info for WhatsApp Simulator."""
+    patients = (
+        db.query(Patient)
+        .filter(Patient.tenant_id == tenant.id)
+        .order_by(Patient.id.asc())
+        .all()
+    )
+    return {
+        "tenant_slug": tenant.slug,
         "patients": [
             {
                 "id": p.id,
@@ -99,19 +150,27 @@ def list_public_patients(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "phone": p.phone,
             }
             for p in patients
-        ]
+        ],
     }
 
 
 @router.get("/chat/history/{patient_id}")
-def get_chat_history(patient_id: int, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Return persistent WhatsApp / Simulator messages (including real-time staff push updates)."""
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+def get_chat_history(
+    patient_id: int,
+    tenant: Tenant = Depends(enforce_tenant_active),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return persistent WhatsApp / Simulator messages for the active tenant."""
+    patient = (
+        db.query(Patient)
+        .filter(Patient.id == patient_id, Patient.tenant_id == tenant.id)
+        .first()
+    )
     if not patient:
-        raise HTTPException(status_code=404, detail="Patient not found.")
+        raise HTTPException(status_code=404, detail="Patient not found for this clinic.")
     rows = (
         db.query(ChatMessage)
-        .filter(ChatMessage.patient_id == patient_id)
+        .filter(ChatMessage.patient_id == patient_id, ChatMessage.tenant_id == tenant.id)
         .order_by(ChatMessage.id.asc())
         .all()
     )
@@ -136,13 +195,21 @@ def get_chat_history(patient_id: int, db: Session = Depends(get_db)) -> Dict[str
 
 
 @router.post("/chat")
-def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Run one conversational turn through CarePilot LangGraph and persist history."""
-    patient = _resolve_or_create_patient(db, req.sender_phone, req.patient_id, req.patient_name)
-    thread_id = req.thread_id or f"sim_{patient.id}"
+def chat_endpoint(
+    req: ChatRequest,
+    tenant: Tenant = Depends(enforce_tenant_active),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Run one conversational turn through CarePilot LangGraph with tenant isolation & AI quota check."""
+    enforce_feature_flag(tenant, "enable_whatsapp_bot")
+    consume_ai_quota(db, tenant, "chat_turn")
+
+    patient = _resolve_or_create_patient(db, tenant, req.sender_phone, req.patient_id, req.patient_name)
+    thread_id = req.thread_id or f"sim_{tenant.slug}_{patient.id}"
 
     persist_chat_message(
         db,
+        tenant_id=tenant.id,
         patient_id=patient.id,
         thread_id=thread_id,
         sender="patient",
@@ -154,6 +221,7 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
     attachment_extracted = None
     attachment_name = None
     if req.sample_doc_name:
+        enforce_feature_flag(tenant, "enable_ocr_vision")
         docs_map = ensure_sample_docs()
         sample_path = docs_map.get(req.sample_doc_name)
         if not sample_path:
@@ -162,6 +230,7 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
         if not ok:
             persist_chat_message(
                 db,
+                tenant_id=tenant.id,
                 patient_id=patient.id,
                 thread_id=thread_id,
                 sender="bot",
@@ -188,6 +257,8 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
     result = run_carepilot_turn(
         {
             "thread_id": thread_id,
+            "tenant_id": tenant.id,
+            "tenant_slug": tenant.slug,
             "patient_id": patient.id,
             "sender_phone": patient.phone,
             "channel": "web_sim",
@@ -206,6 +277,7 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
 
     persist_chat_message(
         db,
+        tenant_id=tenant.id,
         patient_id=patient.id,
         thread_id=thread_id,
         sender="bot",
@@ -218,6 +290,7 @@ def chat_endpoint(req: ChatRequest, db: Session = Depends(get_db)) -> Dict[str, 
 
     db.refresh(patient)
     return {
+        "tenant_slug": tenant.slug,
         "patient_id": patient.id,
         "patient_name": patient.name,
         "thread_id": thread_id,
@@ -241,14 +314,20 @@ async def chat_upload_endpoint(
     dpdp_consent: bool = Form(False),
     text: str = Form("Please audit my uploaded prescription / insurance policy."),
     thread_id: Optional[str] = Form(None),
+    tenant: Tenant = Depends(enforce_tenant_active),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Upload a real PDF or image prescription/policy (enforces DPDP consent)."""
-    patient = _resolve_or_create_patient(db, sender_phone, patient_id, None)
-    tid = thread_id or f"sim_{patient.id}"
+    """Upload a real PDF or image prescription/policy (enforces tenant flags, quota & DPDP consent)."""
+    enforce_feature_flag(tenant, "enable_whatsapp_bot")
+    enforce_feature_flag(tenant, "enable_ocr_vision")
+    consume_ai_quota(db, tenant, "chat_upload_ocr")
+
+    patient = _resolve_or_create_patient(db, tenant, sender_phone, patient_id, None)
+    tid = thread_id or f"sim_{tenant.slug}_{patient.id}"
 
     persist_chat_message(
         db,
+        tenant_id=tenant.id,
         patient_id=patient.id,
         thread_id=tid,
         sender="patient",
@@ -261,6 +340,7 @@ async def chat_upload_endpoint(
     if not ok:
         persist_chat_message(
             db,
+            tenant_id=tenant.id,
             patient_id=patient.id,
             thread_id=tid,
             sender="bot",
@@ -283,6 +363,8 @@ async def chat_upload_endpoint(
     result = run_carepilot_turn(
         {
             "thread_id": tid,
+            "tenant_id": tenant.id,
+            "tenant_slug": tenant.slug,
             "patient_id": patient.id,
             "sender_phone": patient.phone,
             "channel": "web_sim",
@@ -301,6 +383,7 @@ async def chat_upload_endpoint(
 
     persist_chat_message(
         db,
+        tenant_id=tenant.id,
         patient_id=patient.id,
         thread_id=tid,
         sender="bot",
@@ -312,6 +395,7 @@ async def chat_upload_endpoint(
     )
 
     return {
+        "tenant_slug": tenant.slug,
         "patient_id": patient.id,
         "patient_name": patient.name,
         "thread_id": tid,

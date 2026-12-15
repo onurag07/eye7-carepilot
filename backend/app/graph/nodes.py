@@ -17,7 +17,7 @@ from langgraph.types import interrupt
 
 from app.config import invoke_llm_with_fallback
 from app.db.database import SessionLocal
-from app.db.models import Appointment, Branch, Claim, ClaimDoc, Doctor, Escalation, Patient, StatusEvent
+from app.db.models import Appointment, Branch, Claim, ClaimDoc, Doctor, Escalation, Patient, StatusEvent, Tenant
 from app.graph.state import CarePilotState, TurnNLUExtraction
 from app.rules.insurance_rules import (
     MANDATORY_OPHTHALMOLOGY_DOCS,
@@ -183,12 +183,14 @@ def _extract_deterministic_slots(text: str, existing_slots: Dict[str, Any]) -> D
     return merged
 
 
-def _resolve_open_branch(db, slots: Dict[str, Any]) -> Tuple[Optional[Branch], Optional[str]]:
+def _resolve_open_branch(db, slots: Dict[str, Any], tenant_id: int) -> Tuple[Optional[Branch], Optional[str]]:
     """
-    Pick an open Eye7 branch respecting closed_days (Preet Vihar closed Sun, Shaheen Bagh closed Fri).
+    Pick an open branch for the given tenant respecting closed_days (e.g., Preet Vihar closed Sun).
     Returns (branch, note_message).
     """
-    branches: List[Branch] = db.query(Branch).all()
+    branches: List[Branch] = db.query(Branch).filter(Branch.tenant_id == tenant_id).all()
+    if not branches:
+        return None, None
     day_label = slots.get("preferred_day")
     day_abbr = day_label[:3] if day_label else None
     requested_code = slots.get("preferred_branch")
@@ -199,7 +201,7 @@ def _resolve_open_branch(db, slots: Dict[str, Any]) -> Tuple[Optional[Branch], O
         b = next((br for br in branches if br.code == requested_code), None)
         if b:
             if day_abbr and day_abbr in (b.closed_days or []):
-                open_alts = [br for br in branches if day_abbr not in (br.closed_days or [])]
+                open_alts = [br for br in branches if day_abbr not in (br.closed_days or [])] or branches
                 alt = next((br for br in open_alts if br.code == "INDIRAPURAM"), open_alts[0])
                 return alt, (
                     f"Note: **{b.name}** is closed on **{day_label}** ({b.timings}), "
@@ -224,18 +226,19 @@ def _resolve_open_branch(db, slots: Dict[str, Any]) -> Tuple[Optional[Branch], O
             return chosen, closed_note
 
     if day_label == "Sunday":
-        open_sun = [br for br in branches if "Sun" not in (br.closed_days or [])]
+        open_sun = [br for br in branches if "Sun" not in (br.closed_days or [])] or branches
         if proc == "LASIK":
             ind = next((br for br in open_sun if br.code == "INDIRAPURAM"), open_sun[0])
-            return ind, " (Sunday ko Indirapuram centre LASIK & Pentacam ke liye open hai — Preet Vihar Sunday closed rehta hai.)"
+            note = " (Sunday ko Indirapuram centre LASIK & Pentacam ke liye open hai — Preet Vihar Sunday closed rehta hai.)" if ind.code == "INDIRAPURAM" else None
+            return ind, note
         return open_sun[0], None
 
     if day_label == "Friday":
-        open_fri = [br for br in branches if "Fri" not in (br.closed_days or [])]
+        open_fri = [br for br in branches if "Fri" not in (br.closed_days or [])] or branches
         laj = next((br for br in open_fri if br.code == "LAJPAT_NAGAR"), open_fri[0])
         return laj, None
 
-    return next((br for br in branches if br.code == "LAJPAT_NAGAR"), branches[0]), None
+    return next((br for br in branches if br.is_flagship), branches[0]), None
 
 
 def _polish_with_llm(user_text: str, draft_reply: str) -> str:
@@ -457,17 +460,22 @@ def clinical_escalation_node(state: CarePilotState) -> Dict[str, Any]:
     db = SessionLocal()
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
-        branch = db.query(Branch).filter(Branch.code == "LAJPAT_NAGAR").first()
+        tid = state.get("tenant_id") or patient.tenant_id
+        tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+        clinic_name = tenant.name if tenant else "Eye7 Eye Hospitals"
+        helpline = tenant.helpline if tenant else "(011) 40 40 40 70"
+        branch = db.query(Branch).filter(Branch.tenant_id == tid).order_by(Branch.is_flagship.desc(), Branch.id.asc()).first()
         terms = state.get("red_flag_terms") or ["urgent eye symptom"]
         symptoms_str = ", ".join(terms)
 
         esc = Escalation(
+            tenant_id=tid,
             patient_id=patient.id,
             branch_id=branch.id if branch else None,
             severity="CRITICAL",
             symptoms=symptoms_str,
             triage_summary=f"Red-flag detected in patient message: '{state.get('user_text', '')[:220]}'",
-            assigned_doctor="On-Call Ophthalmologist (Eye7 24x7 Duty)",
+            assigned_doctor=f"On-Call Ophthalmologist ({clinic_name})",
             status="OPEN",
         )
         db.add(esc)
@@ -487,15 +495,15 @@ def clinical_escalation_node(state: CarePilotState) -> Dict[str, Any]:
         reply = (
             "URGENT SAFETY ALERT: Aapke symptoms ("
             f"{symptoms_str}) ko turant ophthalmologist check ki zaroorat hai. "
-            "Main koi medical diagnosis nahi kar sakta, lekin maine aapka case abhi **Eye7 On-Call Ophthalmologist** ko escalate kar diya hai.\n\n"
+            f"Main koi medical diagnosis nahi kar sakta, lekin maine aapka case abhi **{clinic_name} On-Call Ophthalmologist** ko escalate kar diya hai.\n\n"
             "• Kripya aankh ko bilkul na maslen (do not rub) aur koi bhi bina doctor ki salah ke drops na daalen.\n"
-            "• Turant call karein: **Eye7 24x7 Emergency Helpline: (011) 40 40 40 70** ya nazdeeki Eye7 Emergency centre pahunchein."
+            f"• Turant call karein: **{clinic_name} Emergency Helpline: {helpline}** ya nazdeeki emergency centre pahunchein."
         )
         return {
             "escalation_id": esc.id,
             "pending_stage": "none",
             "reply_text": reply,
-            "quick_replies": ["Call (011) 40 40 40 70", "Nearest Eye7 Emergency"],
+            "quick_replies": [f"Call {helpline}", "Nearest Emergency Centre"],
             "messages": [AIMessage(content=reply)],
         }
     finally:
@@ -514,6 +522,11 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
     db = SessionLocal()
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
+        tid = state.get("tenant_id") or patient.tenant_id
+        tenant = db.query(Tenant).filter(Tenant.id == tid).first()
+        clinic_name = tenant.name if tenant else "Eye7 Eye Hospitals"
+        tenant_branches = db.query(Branch).filter(Branch.tenant_id == tid).all()
+        branch_names_list = ", ".join(b.code.replace("_", " ").title() for b in tenant_branches[:6]) or "Main Centre"
 
         # Persist patient's real name if newly provided
         if slots.get("patient_name") and (
@@ -528,15 +541,15 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
         if not slots.get("procedure"):
             missing_prompts.append("• **Kaunsa checkup / procedure** chahiye? (LASIK/Specs Removal, Cataract, ya General Checkup)")
         if not slots.get("preferred_day"):
-            missing_prompts.append("• **Kaunsa din** suit karega? (Mon–Sat, ya Sunday ke liye Indirapuram/Shaheen Bagh)")
-        if not slots.get("preferred_branch") and not slots.get("compared_branches"):
-            missing_prompts.append("• **Kaunsa Eye7 centre** prefer karenge? (Lajpat Nagar, Indirapuram, Janakpuri, Preet Vihar, Daryaganj, Shaheen Bagh)")
+            missing_prompts.append("• **Kaunsa din** suit karega? (Mon–Sat, ya Sunday)")
+        if len(tenant_branches) > 1 and not slots.get("preferred_branch") and not slots.get("compared_branches"):
+            missing_prompts.append(f"• **Kaunsa {clinic_name} centre** prefer karenge? ({branch_names_list})")
         if is_generic_name and not slots.get("patient_name"):
             missing_prompts.append("• **Patient ka poora naam** kya hai?")
 
         if missing_prompts:
             draft = (
-                "Zaroor! Main aapka Eye7 appointment book kar deta hoon. Kripya bas yeh missing details bata dijiye:\n\n"
+                f"Zaroor! Main aapka **{clinic_name}** appointment book kar deta hoon. Kripya bas yeh missing details bata dijiye:\n\n"
                 + "\n".join(missing_prompts)
             )
             reply = _polish_with_llm(user_text, draft)
@@ -544,9 +557,9 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
             if not slots.get("procedure"):
                 quick = ["LASIK / Specs Removal", "Cataract Consultation", "General Eye Checkup"]
             elif not slots.get("preferred_day"):
-                quick = ["Sunday (Indirapuram)", "Saturday (Lajpat Nagar)", "Monday (Janakpuri)"]
+                quick = ["Sunday", "Saturday", "Monday"]
             else:
-                quick = ["Lajpat Nagar", "Indirapuram (Open Sun)", "Janakpuri"]
+                quick = [b.code.replace("_", " ").title() for b in tenant_branches[:3]]
             return {
                 "slots": slots,
                 "pending_stage": "booking",
@@ -556,9 +569,9 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
             }
 
         # All required booking info collected -> check branch schedule rules & book!
-        branch, schedule_note = _resolve_open_branch(db, slots)
+        branch, schedule_note = _resolve_open_branch(db, slots, tid)
         day_label = slots.get("preferred_day", "Saturday")
-        doctor = db.query(Doctor).filter(Doctor.branch_id == branch.id).first()
+        doctor = db.query(Doctor).filter(Doctor.branch_id == branch.id).first() if branch else None
         proc_code = (slots.get("procedure") or "LASIK").upper()
 
         if proc_code == "CATARACT":
@@ -579,6 +592,7 @@ def triage_booking_agent(state: CarePilotState) -> Dict[str, Any]:
         )
 
         appt = Appointment(
+            tenant_id=tid,
             patient_id=patient.id,
             branch_id=branch.id,
             doctor_id=doctor.id if doctor else None,
@@ -788,13 +802,24 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
             se_od = est["se_od"]
             se_os = est["se_os"]
 
-        branch = db.query(Branch).filter(Branch.code == "LAJPAT_NAGAR").first()
+        tenant_id_val = state.get("tenant_id") or patient.tenant_id
+        branch = (
+            db.query(Branch)
+            .filter(Branch.tenant_id == tenant_id_val)
+            .order_by(Branch.is_flagship.desc(), Branch.id.asc())
+            .first()
+        )
         claim_status = "AWAITING_TPA_APPROVAL" if est["eligible"] else "SELF_PAY_CONVERTED"
 
         tid = state.get("thread_id")
         claim = (
             db.query(Claim)
-            .filter(Claim.thread_id == tid, Claim.patient_id == patient.id, Claim.status == "AWAITING_TPA_APPROVAL")
+            .filter(
+                Claim.thread_id == tid,
+                Claim.patient_id == patient.id,
+                Claim.tenant_id == tenant_id_val,
+                Claim.status == "AWAITING_TPA_APPROVAL",
+            )
             .order_by(Claim.id.desc())
             .first()
             if tid
@@ -802,7 +827,7 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
         )
 
         if claim is None:
-            claim_ref = f"CLM-EYE7-{uuid.uuid4().hex[:6].upper()}"
+            claim_ref = f"CLM-{(state.get('tenant_slug') or 'EYE7').upper()[:6]}-{uuid.uuid4().hex[:6].upper()}"
             portal_code = resolve_portal_code(insurer)
             autofill = generate_insurer_autofill_payload(
                 portal_code=portal_code,
@@ -810,7 +835,7 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
                 patient_name=patient.name,
                 patient_code=patient.patient_code,
                 patient_age=patient.age,
-                branch_name=branch.name if branch else "Eye7 Lajpat Nagar",
+                branch_name=branch.name if branch else "Main Hospital Centre",
                 procedure_type=proc_type,
                 lens_tier=lens_tier,
                 insurer_name=insurer,
@@ -826,6 +851,7 @@ def insurance_claim_agent(state: CarePilotState) -> Dict[str, Any]:
             )
 
             claim = Claim(
+                tenant_id=tenant_id_val,
                 claim_ref=claim_ref,
                 patient_id=patient.id,
                 branch_id=branch.id if branch else None,
@@ -940,7 +966,10 @@ def patient_status_agent(state: CarePilotState) -> Dict[str, Any]:
     try:
         patient = db.query(Patient).filter(Patient.id == state["patient_id"]).first()
         latest_claim = (
-            db.query(Claim).filter(Claim.patient_id == patient.id).order_by(Claim.id.desc()).first()
+            db.query(Claim)
+            .filter(Claim.patient_id == patient.id, Claim.tenant_id == patient.tenant_id)
+            .order_by(Claim.id.desc())
+            .first()
         )
         stage = patient.current_stage or "Enquiry"
         idx = STAGE_ORDER.index(stage) + 1 if stage in STAGE_ORDER else 1
